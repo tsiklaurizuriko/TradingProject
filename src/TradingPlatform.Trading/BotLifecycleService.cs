@@ -1024,12 +1024,13 @@ public sealed class TradingQueryService : ITradingQueryService
         await _reconcile.ReconcileAsync(cancellationToken);
         var live = _live.Current;
         var books = await GetPositionsAsync(cancellationToken);
-        var positions = IsolatedOccupancy.MergeBotAndExchange(
+        var         positions = IsolatedOccupancy.MergeBotAndExchange(
             books,
             live.OpenPositions,
             MapExchangePosition,
             IsolatedOccupancy.HasFreshFuturesBook(live),
             DateTimeOffset.UtcNow);
+        positions = await MarkExternalPositionsAsync(positions, live, cancellationToken);
         positions = await StampMissingIsolatedProtectionAsync(positions, bots, cancellationToken);
         var orders = MapOrders(
             await _store.GetRecentOrdersAsync(OverviewLedgerLimit, cancellationToken),
@@ -1160,7 +1161,7 @@ public sealed class TradingQueryService : ITradingQueryService
         var stamped = new List<PositionDto>(positions.Count);
         foreach (var row in positions)
         {
-            if (row.StopLossPrice > 0m && row.MarginUsdt > 0m)
+            if (ExternalBook.IsExternalSource(row.Source) || (row.StopLossPrice > 0m && row.MarginUsdt > 0m))
             {
                 stamped.Add(row);
                 continue;
@@ -1210,6 +1211,52 @@ public sealed class TradingQueryService : ITradingQueryService
         return strategies.Count == 1 ? running[0] : null;
     }
 
+    private async Task<List<PositionDto>> MarkExternalPositionsAsync(
+        List<PositionDto> positions,
+        LiveAccountSnapshot live,
+        CancellationToken cancellationToken)
+    {
+        var open = positions.Where(row => row.Quantity > 0m).Select(row => row.Symbol).ToArray();
+        if (open.Length == 0)
+        {
+            return positions;
+        }
+
+        var marks = new List<ExternalBook.OutsideMark>();
+        foreach (var order in live.OpenOrders)
+        {
+            ExternalBook.Note(marks, order.Symbol, order.ClientOrderId, order.Type, order.Status, order.CreatedAt, order.Side);
+        }
+
+        marks.AddRange(await _store.GetOutsideBookMarksAsync(open, DateTimeOffset.UtcNow.AddDays(-7), cancellationToken));
+        var held = ExternalBook.HeldSymbols(open, marks);
+        if (held.Count == 0)
+        {
+            return positions;
+        }
+
+        return positions
+            .Select(row =>
+            {
+                var key = row.Symbol.Trim().ToUpperInvariant();
+                if (!held.Contains(key))
+                {
+                    return row;
+                }
+
+                var exchange = live.OpenPositions.FirstOrDefault(item =>
+                    item.Quantity > 0m && string.Equals(item.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase));
+                return row with
+                {
+                    BotId = Guid.Empty,
+                    Source = ExternalBook.BookLabel(key, marks),
+                    Leverage = exchange?.Leverage > 0m ? exchange.Leverage : row.Leverage,
+                    MarginUsdt = exchange?.IsolatedMargin > 0m ? exchange.IsolatedMargin : row.MarginUsdt
+                };
+            })
+            .ToList();
+    }
+
     private static PositionDto MapExchangePosition(LiveOpenPosition position) =>
         new(
             StableGuid($"pos:{position.Venue}:{position.Symbol}:{position.Side}"),
@@ -1224,7 +1271,10 @@ public sealed class TradingQueryService : ITradingQueryService
             0m,
             DateTimeOffset.UtcNow,
             "Binance",
-            0m);
+            0m,
+            position.IsolatedMargin,
+            0m,
+            position.Leverage);
 
     private static OrderDto MapExchangeOrder(LiveOpenOrder order) =>
         new(

@@ -141,7 +141,7 @@
     <div class="section-head">
       <div class="tabs" role="tablist">
         <button type="button" [class.is-on]="newsTab() === 'pump'" (click)="newsTab.set('pump')">
-          Pump shorts ({{ pumpPositions().length + pumpChecks().length }})
+          Pump shorts ({{ pumpOpen().length }})
         </button>
         <button type="button" [class.is-on]="newsTab() === 'news'" (click)="newsTab.set('news')">
           News ({{ newsRows().length }})
@@ -163,63 +163,104 @@
         <a class="tiny" routerLink="/news">View all</a>
       </div>
     </div>
+    @if (newsTab() === 'pump') {
+      <div class="tabs pump-tabs" role="tablist">
+        <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
+        <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>
+        <button type="button" [class.is-on]="pumpTab() === 'history'" (click)="pumpTab.set('history')">History ({{ pumpHistory().length }})</button>
+      </div>
+    }
     <div class="table-scroll">
       @if (newsTab() === 'pump') {
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Coin</th>
-              <th>Order</th>
-              <th>Position</th>
-              <th class="num">Entry</th>
-              <th class="num">Qty</th>
-              <th class="num">Result</th>
-              <th>Detail</th>
-              <th>Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            @if (!pumpPositions().length && !pumpChecks().length) {
+        @if (pumpTab() === 'open') {
+          <table class="data-table">
+            <thead>
               <tr>
-                <td colspan="8" class="tiny">No 150% move has been checked yet.</td>
+                <th>Coin</th>
+                <th>Side</th>
+                <th class="num">Entry</th>
+                <th class="num">Mark</th>
+                <th class="num">Qty</th>
+                <th class="num">PnL</th>
+                <th>High</th>
+                <th>Opened</th>
               </tr>
-            }
-            @for (row of pumpPositions(); track row.coin + row.openedAt) {
+            </thead>
+            <tbody>
+              @if (!pumpOpen().length) {
+                <tr><td colspan="8" class="tiny">No pump short is open.</td></tr>
+              }
+              @for (row of pumpOpen(); track row.coin + row.openedAt) {
+                <tr>
+                  <td><strong>{{ row.coin }}</strong></td>
+                  <td><span class="badge badge-short">Short</span></td>
+                  <td class="num">{{ price(row.entry) }}</td>
+                  <td class="num">{{ price(row.mark) }}</td>
+                  <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
+                  <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
+                  <td class="num">{{ price(row.pumpHigh) }}</td>
+                  <td>{{ when(row.openedAt) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else if (pumpTab() === 'waiting') {
+          <table class="data-table">
+            <thead>
               <tr>
-                <td><strong>{{ row.coin }}</strong></td>
-                <td><span class="badge badge-ok">Order filled</span></td>
-                <td>
-                  <span class="badge" [class.badge-short]="row.open" [class.badge-stopped]="!row.open">
-                    {{ row.open ? 'Open' : 'Closed' }}
-                  </span>
-                </td>
-                <td class="num">{{ price(row.entry) }}</td>
-                <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
-                <td class="pump-detail">
-                  @if (row.open) {
-                    Unrealized · mark {{ price(row.mark) }} · high {{ price(row.pumpHigh) }}
-                  } @else {
-                    Realized{{ row.closeReason ? ' · ' + row.closeReason : '' }}
-                  }
-                </td>
-                <td>{{ when(row.openedAt) }}</td>
+                <th>Coin</th>
+                <th>Status</th>
+                <th class="num">Price</th>
+                <th class="num">High</th>
+                <th>Why it is waiting</th>
+                <th>Seen</th>
               </tr>
-            }
-            @for (row of pumpChecks(); track row.coin + row.at + row.orderState + row.reason) {
+            </thead>
+            <tbody>
+              @if (!pumpWaiting().length) {
+                <tr><td colspan="6" class="tiny">No coin is waiting for a short.</td></tr>
+              }
+              @for (row of pumpWaiting(); track row.coin) {
+                <tr>
+                  <td><strong>{{ row.coin }}</strong></td>
+                  <td><span class="badge badge-paused">{{ orderLabel(row.orderState) }}</span></td>
+                  <td class="num">{{ row.entry ? price(row.entry) : '—' }}</td>
+                  <td class="num">{{ row.pumpHigh ? price(row.pumpHigh) : '—' }}</td>
+                  <td class="pump-detail">{{ riseLine(row) }}. {{ row.reason }}</td>
+                  <td>{{ when(row.at) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        } @else {
+          <table class="data-table">
+            <thead>
               <tr>
-                <td><strong>{{ row.coin }}</strong></td>
-                <td>{{ orderLabel(row.orderState) }}</td>
-                <td class="tiny">—</td>
-                <td class="num">{{ row.entry ? price(row.entry) : '—' }}</td>
-                <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                <td class="num">—</td>
-                <td class="pump-detail">{{ riseLine(row) }}. {{ row.reason }}</td>
-                <td>{{ when(row.at) }}</td>
+                <th>Coin</th>
+                <th class="num">Entry</th>
+                <th class="num">Qty</th>
+                <th class="num">Result</th>
+                <th>Detail</th>
+                <th>Opened</th>
               </tr>
-            }
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              @if (!pumpHistory().length) {
+                <tr><td colspan="6" class="tiny">No pump short has closed yet.</td></tr>
+              }
+              @for (row of pumpHistory(); track row.coin + row.openedAt) {
+                <tr>
+                  <td><strong>{{ row.coin }}</strong></td>
+                  <td class="num">{{ price(row.entry) }}</td>
+                  <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
+                  <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
+                  <td class="pump-detail">{{ row.closeReason || 'Closed' }}</td>
+                  <td>{{ when(row.openedAt) }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
       } @else {
         <table class="data-table">
           <thead>

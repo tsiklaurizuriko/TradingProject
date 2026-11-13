@@ -18,6 +18,7 @@ import {
   PortfolioDto,
   PositionDto,
   hasBotId,
+  isExternalPosition,
   RiskPreviewDto,
   RiskProfileDto,
   RunBacktestRequest,
@@ -94,7 +95,7 @@ export class TradingService {
       if ((row.quantity ?? 0) <= 0) {
         return false;
       }
-      if (ids.has(row.botId) || (live && row.source === 'Binance')) {
+      if (ids.has(row.botId) || (live && (row.source === 'Binance' || isExternalPosition(row)))) {
         return true;
       }
       return live && bookCoins.has(row.symbol.trim().toUpperCase());
@@ -131,7 +132,7 @@ export class TradingService {
       });
     }
     for (const [key, row] of byCoin) {
-      if (ids.has(row.botId)) {
+      if (ids.has(row.botId) || isExternalPosition(row)) {
         continue;
       }
       const owned = books

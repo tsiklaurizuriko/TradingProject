@@ -2,7 +2,7 @@ import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TradingHubService } from '../../core/realtime/trading-hub.service';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, NewsActivityItem, NewsDeskDto, UnexplainedPumpCheck, UnexplainedPumpPosition, money, pct, pnlClass, price, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, NewsActivityItem, NewsDeskDto, UnexplainedPumpCheck, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
 import { TradingChartComponent } from '../../shared/chart/trading-chart';
@@ -46,6 +46,7 @@ export class DashboardPage {
   readonly confirmStartAll = signal(false);
   readonly newsDesk = signal<NewsDeskDto | null>(null);
   readonly newsTab = signal<'pump' | 'news'>('pump');
+  readonly pumpTab = signal<'open' | 'waiting' | 'history'>('open');
 
   formatUsd(value: number | null | undefined): string {
     if (value === null || value === undefined || Number.isNaN(value)) {
@@ -226,6 +227,18 @@ export class DashboardPage {
 
   pumpChecks(): UnexplainedPumpCheck[] {
     return this.newsDesk()?.pump?.decisions ?? [];
+  }
+
+  pumpOpen(): UnexplainedPumpPosition[] {
+    return pumpOpenPositions(this.pumpPositions());
+  }
+
+  pumpHistory(): UnexplainedPumpPosition[] {
+    return pumpClosedPositions(this.pumpPositions());
+  }
+
+  pumpWaiting(): UnexplainedPumpCheck[] {
+    return pumpWaitingChecks(this.pumpPositions(), this.pumpChecks(), this.newsDesk()?.pump?.lastScanUtc);
   }
 
   pumpResult(row: UnexplainedPumpPosition): string {

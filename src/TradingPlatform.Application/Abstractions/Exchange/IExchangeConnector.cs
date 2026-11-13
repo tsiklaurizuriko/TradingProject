@@ -223,7 +223,9 @@ public sealed record LiveOpenPosition(
     decimal EntryPrice,
     decimal MarkPrice,
     decimal UnrealizedPnL,
-    string Venue);
+    string Venue,
+    decimal Leverage = 0m,
+    decimal IsolatedMargin = 0m);
 
 public sealed class LiveAccountSnapshot
 {

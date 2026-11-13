@@ -419,6 +419,11 @@ export interface PositionDto {
   riskPerTradePercent?: number;
 }
 
+/** Opened by the pump-short or news desk, not by a bot. */
+export function isExternalPosition(row: PositionDto): boolean {
+  return row.source === 'Pump Shorts' || row.source === 'News';
+}
+
 export function hasBotId(id: string | null | undefined): boolean {
   return !!id && id !== '00000000-0000-0000-0000-000000000000';
 }
@@ -514,6 +519,9 @@ export function resolvePositionStrategy(
   row: PositionDto,
   bots: BotDto[],
 ): { key: string; name: string } {
+  if (isExternalPosition(row)) {
+    return { key: `external:${row.source}`, name: row.source! };
+  }
   const opened = Date.parse(row.openedAt);
   const recorded = hasBotId(row.botId)
     ? bots.find((item) => item.id === row.botId)
@@ -1298,6 +1306,42 @@ export interface UnexplainedPumpCheck {
   quantity: number | null;
   stop: number | null;
   takeProfit: number | null;
+}
+
+export function pumpOpenPositions(rows: UnexplainedPumpPosition[]): UnexplainedPumpPosition[] {
+  return rows.filter((row) => row.open);
+}
+
+export function pumpClosedPositions(rows: UnexplainedPumpPosition[]): UnexplainedPumpPosition[] {
+  return rows.filter((row) => !row.open);
+}
+
+/** Coins the latest scan is still watching. An older check is a setup that already ended. */
+export function pumpWaitingChecks(
+  positions: UnexplainedPumpPosition[],
+  checks: UnexplainedPumpCheck[],
+  lastScanUtc?: string | null,
+): UnexplainedPumpCheck[] {
+  const scan = Date.parse(lastScanUtc ?? '');
+  const freshAfter = Number.isFinite(scan) ? scan - 15 * 60 * 1000 : Date.now() - 15 * 60 * 1000;
+  const open = new Set(
+    positions.filter((row) => row.open).map((row) => row.coin.trim().toUpperCase()),
+  );
+  const seen = new Set<string>();
+  const waiting: UnexplainedPumpCheck[] = [];
+  const ordered = [...checks].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const row of ordered) {
+    const coin = row.coin.trim().toUpperCase();
+    if (!coin || open.has(coin) || seen.has(coin) || row.orderState === 'Filled') {
+      continue;
+    }
+    seen.add(coin);
+    if (Date.parse(row.at) < freshAfter) {
+      continue;
+    }
+    waiting.push(row);
+  }
+  return waiting;
 }
 
 export interface UnexplainedPumpDesk {

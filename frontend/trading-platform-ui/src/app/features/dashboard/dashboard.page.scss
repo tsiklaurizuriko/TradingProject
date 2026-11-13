@@ -48,7 +48,8 @@
   flex-direction: column;
   overflow: hidden;
 }
-.dash-news .pump-detail { white-space: normal; max-width: 460px; }
+.dash-news .pump-tabs { margin: 0 0 10px; width: fit-content; flex-shrink: 0; }
+.dash-news .pump-detail { white-space: normal; max-width: 520px; }
 .dash-news .table-scroll { flex: 1; min-height: 0; overflow: auto; }
 .dash-news .news-detail {
   max-width: 640px;
