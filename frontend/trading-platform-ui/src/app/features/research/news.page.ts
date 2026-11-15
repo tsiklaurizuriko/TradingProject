@@ -46,7 +46,7 @@ type NewsFilter = 'all' | 'orders' | 'skipped';
             <span class="tiny">Last scan {{ when(pump()!.lastScanUtc!) }}</span>
           }
         </div>
-        <p class="tiny pump-lead">A coin up more than 125% in 24 hours, with no public reason, is shorted once price is 30% to 60% under the high.</p>
+        <p class="tiny pump-lead">A coin up more than 150% in 24 hours, with no public reason, is shorted once price is 30% to 60% under the high.</p>
         <div class="tabs pump-tabs" role="tablist">
           <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
           <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>

@@ -522,7 +522,8 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
         CancellationToken cancellationToken = default,
         bool placeStop = true,
         bool placeTake = true,
-        bool acceptExisting = true)
+        bool acceptExisting = true,
+        bool lastPriceTrigger = false)
     {
         var (key, secret) = await RequireKeys(cancellationToken);
         string? stopError = null;
@@ -530,13 +531,13 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
         if (placeStop)
         {
             stopError = await TryPlaceCloseStopAsync(
-                key, secret, symbol, closeSide, "STOP_MARKET", stopLossPrice, stopClientOrderId, cancellationToken, acceptExisting);
+                key, secret, symbol, closeSide, "STOP_MARKET", stopLossPrice, stopClientOrderId, cancellationToken, acceptExisting, lastPriceTrigger);
         }
 
         if (placeTake)
         {
             takeError = await TryPlaceCloseStopAsync(
-                key, secret, symbol, closeSide, "TAKE_PROFIT_MARKET", takeProfitPrice, takeProfitClientOrderId, cancellationToken, acceptExisting);
+                key, secret, symbol, closeSide, "TAKE_PROFIT_MARKET", takeProfitPrice, takeProfitClientOrderId, cancellationToken, acceptExisting, lastPriceTrigger);
         }
 
         return new ProtectiveStopsResult(!placeStop || stopError is null, !placeTake || takeError is null, stopError, takeError);
@@ -551,7 +552,8 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
         decimal stopPrice,
         string clientOrderId,
         CancellationToken cancellationToken,
-        bool acceptExisting)
+        bool acceptExisting,
+        bool lastPriceTrigger)
     {
         if (stopPrice <= 0m)
         {
@@ -571,7 +573,8 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
 
         if (IsImmediateTrigger(error))
         {
-            if (!acceptExisting)
+            // The nudge is measured from the mark, which says nothing about where a last-price trigger stands.
+            if (!acceptExisting || lastPriceTrigger)
             {
                 return error;
             }
@@ -607,7 +610,8 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
                     trigger,
                     clientOrderId,
                     cancellationToken,
-                    priceProtect);
+                    priceProtect,
+                    lastPriceTrigger);
                 return null;
             }
             catch (Exception ex)
@@ -728,8 +732,7 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
         error is null || (acceptExisting && ProtectiveOrderMath.IsExistingProtectiveOrder(error));
 
     private static bool IsImmediateTrigger(string? message) =>
-        message?.Contains("-2021", StringComparison.Ordinal) == true
-        || message?.Contains("immediately trigger", StringComparison.OrdinalIgnoreCase) == true;
+        ProtectiveOrderMath.IsImmediateTrigger(message);
 
     public async Task CancelOrderAsync(string symbol, string? clientOrderId, string? exchangeOrderId, CancellationToken cancellationToken = default)
     {

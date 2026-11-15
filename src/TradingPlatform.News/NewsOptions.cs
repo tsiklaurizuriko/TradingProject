@@ -254,8 +254,8 @@ public sealed class UnexplainedPumpOptions
 {
     public bool Enabled { get; set; } = true;
 
-    /// <summary>1.25 means a 125% rise.</summary>
-    public decimal MinRise { get; set; } = 1.25m;
+    /// <summary>1.5 means a 150% rise.</summary>
+    public decimal MinRise { get; set; } = 1.5m;
 
     public decimal MinQuoteVolume { get; set; } = 5_000_000m;
 
@@ -268,16 +268,17 @@ public sealed class UnexplainedPumpOptions
     /// <summary>A price already this far under the high is a drop that has run. 0.60 means 60%.</summary>
     public decimal MaxDropFromHigh { get; set; } = 0.60m;
 
-    public int PollMinutes { get; set; } = 5;
+    /// <summary>A check every minute catches the zone near 30%. A 5-minute check entered later and earned less.</summary>
+    public int PollMinutes { get; set; } = 1;
 
-    /// <summary>Follow stop sits this far above the lowest mark until the drop is deep. 40 means 40%.</summary>
-    public decimal TrailPercent { get; set; } = 40m;
+    /// <summary>Follow stop sits this far above the lowest mark until the drop is deep. 30 means 30%.</summary>
+    public decimal TrailPercent { get; set; } = 30m;
 
-    /// <summary>Follow stop once the low is <see cref="TightenAfterPercent"/> under the entry. 25 means 25%.</summary>
-    public decimal TightTrailPercent { get; set; } = 25m;
+    /// <summary>Follow stop once the low is <see cref="TightenAfterPercent"/> under the entry. 20 means 20%.</summary>
+    public decimal TightTrailPercent { get; set; } = 20m;
 
-    /// <summary>Tighten the follow stop after the low is this far under the entry. 40 means 40%.</summary>
-    public decimal TightenAfterPercent { get; set; } = 40m;
+    /// <summary>Tighten the follow stop after the low is this far under the entry. 30 means 30%.</summary>
+    public decimal TightenAfterPercent { get; set; } = 30m;
 
     /// <summary>
     /// The follow stop waits for a closed 15-minute bar until the low is this far under the entry,

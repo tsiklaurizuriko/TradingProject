@@ -105,6 +105,10 @@ public static class ProtectiveOrderMath
     public static bool IsNoOpenPosition(string? message) =>
         Contains(message, "-4509");
 
+    /// <summary>Binance -2021: the trigger is already passed, so the order would fire on arrival.</summary>
+    public static bool IsImmediateTrigger(string? message) =>
+        Contains(message, "-2021") || Contains(message, "immediately trigger");
+
     public static decimal RestingTrigger(decimal mark, decimal tickSize, bool closingShort, bool stop)
     {
         var tick = tickSize > 0m ? tickSize : 0.00000001m;
@@ -147,7 +151,8 @@ public interface IExchangeConnector
         CancellationToken cancellationToken = default,
         bool placeStop = true,
         bool placeTake = true,
-        bool acceptExisting = true);
+        bool acceptExisting = true,
+        bool lastPriceTrigger = false);
     Task CancelOrderAsync(string symbol, string? clientOrderId, string? exchangeOrderId, CancellationToken cancellationToken = default);
     Task CancelAllOrdersAsync(string symbol, CancellationToken cancellationToken = default);
     Task SubscribeMarketDataAsync(string symbol, Timeframe timeframe, CancellationToken cancellationToken = default);

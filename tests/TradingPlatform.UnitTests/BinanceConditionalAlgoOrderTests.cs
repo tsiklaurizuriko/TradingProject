@@ -37,6 +37,22 @@ public sealed class BinanceConditionalAlgoOrderTests
     }
 
     [Fact]
+    public void Last_price_stops_trigger_on_the_contract_price_without_price_protect()
+    {
+        var fields = BinanceConditionalAlgoOrder.PlaceFields(
+            "akeusdt",
+            OrderSide.Buy,
+            "STOP_MARKET",
+            0.007239m,
+            "pump-s1",
+            priceProtect: true,
+            lastPriceTrigger: true);
+
+        fields["workingType"].Should().Be("CONTRACT_PRICE");
+        fields["priceProtect"].Should().Be("FALSE");
+    }
+
+    [Fact]
     public void FormatDecimal_keeps_alt_tick_precision()
     {
         BinanceHmac.FormatDecimal(0.04748m).Should().Be("0.04748");

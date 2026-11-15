@@ -804,7 +804,8 @@ public sealed class PaperPipelineTests
             CancellationToken cancellationToken = default,
             bool placeStop = true,
             bool placeTake = true,
-            bool acceptExisting = true) =>
+            bool acceptExisting = true,
+            bool lastPriceTrigger = false) =>
             Task.FromResult(new ProtectiveStopsResult(
                 !placeStop || _protectiveStopPlaced,
                 !placeTake || _protectiveStopPlaced,

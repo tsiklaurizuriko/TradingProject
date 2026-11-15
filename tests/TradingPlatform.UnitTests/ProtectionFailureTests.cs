@@ -803,7 +803,8 @@ public sealed class ProtectionFailureTests
             CancellationToken cancellationToken = default,
             bool placeStop = true,
             bool placeTake = true,
-            bool acceptExisting = true)
+            bool acceptExisting = true,
+            bool lastPriceTrigger = false)
         {
             var stopFailed = false;
             if (placeStop)

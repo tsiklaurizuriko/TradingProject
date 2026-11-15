@@ -18,7 +18,7 @@ using TradingPlatform.Trading;
 namespace TradingPlatform.Api.Hosting;
 
 /// <summary>
-/// Scans USD-M perps for a 125% rise in the last 24 hours. The headline batch goes to the model once.
+/// Scans USD-M perps for a 150% rise in the last 24 hours. The headline batch goes to the model once.
 /// No real cause, and price 30% to 60% off that high, is a short. The short follows the low, closes when the drop turns up,
 /// and is closed after 48 hours either way. After a win the coin waits until that rise falls back under the pump line;
 /// after a loss it may be shorted again in the same pump. A stop in the first 15 minutes, with no move in favor, leaves the high open for one more short.
@@ -140,7 +140,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             .Select(row => (Row: row, Rise: UnexplainedPumpShort.TryOneDayRise(row.High24h, row.LastPrice, row.PriceChangePercent, out var rise) ? rise : 0m))
             .Where(item => item.Rise >= pump.MinRise)
             .OrderByDescending(item => item.Rise)
-            .Take(8)
+            .Take(20)
             .Select(item => item.Row)
             .ToList();
         foreach (var symbol in NoteCooling(book, rows, pump.MinRise))
@@ -311,7 +311,28 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
-        await SubmitAsync(services, connector, account, trading, filters, book, decision, check, now, day, cancellationToken);
+        decimal fresh;
+        try
+        {
+            fresh = await market.GetLastPriceAsync(symbol, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            check.OrderState = "Rejected";
+            check.Reason = "The price could not be read again before the order. No order.";
+            _logger.LogWarning(ex, "UnexplainedPump {Symbol} price could not be read again before the order. No order.", symbol);
+            return;
+        }
+
+        if (!UnexplainedPumpShort.InEntryZone(decision.PumpHigh, fresh, pump.ReversalDrop, pump.MaxDropFromHigh))
+        {
+            check.OrderState = "Rejected";
+            check.Reason = "Price moved to " + fresh.ToString(CultureInfo.InvariantCulture) + ", outside the entry zone, before the order. No order.";
+            _logger.LogInformation("UnexplainedPump {Symbol} price moved to {Price}, outside the entry zone. No order.", symbol, fresh);
+            return;
+        }
+
+        await SubmitAsync(services, connector, account, trading, filters, book, decision with { EntryPrice = fresh }, check, now, day, cancellationToken);
     }
 
     private static bool MaySend(PumpBook book, string symbol, decimal pumpHigh, DateTimeOffset now, out string block)
@@ -417,7 +438,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
-        // 20 USDT margin at 10x. The 50% band above the high still closes the short in software; the exchange stop is the 10x cap.
+        // 20 USDT margin at 9x. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
         var profile = Copy(source, stopPercent, 80m, UnexplainedPumpShort.OrderLeverage);
         profile.RiskPerTradePercent = UnexplainedPumpShort.RiskPerTradePercent;
         profile.MaxPortfolioRiskPercent = UnexplainedPumpShort.MaxPortfolioRiskPercent;
@@ -453,6 +474,10 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             drawdown = BotEngine.DrawdownPercent(peak, lastPointAt, account.FuturesEquity, now);
         }
 
+        var exchangeCap = await connector.GetMaxIsolatedLeverageAsync(decision.Symbol, cancellationToken);
+        var leverageCeiling = exchangeCap > 0 ? Math.Min(exchangeCap, UnexplainedPumpShort.OrderLeverage) : UnexplainedPumpShort.OrderLeverage;
+        var bracket = await connector.GetMaintenanceBracketAsync(
+            decision.Symbol, UnexplainedPumpShort.MaxEntryMarginUsdt * leverageCeiling, cancellationToken);
         var openPump = book.Tickets.Count(ticket =>
             !ticket.Closed
             && account.OpenPositions.Any(position => position.Symbol.Equals(ticket.Symbol, StringComparison.OrdinalIgnoreCase) && position.Side == "Short"));
@@ -478,6 +503,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
                 MinNotional = filter.MinNotional,
                 QuantityPrecision = filter.QuantityPrecision,
                 MaxMarginUsdt = UnexplainedPumpShort.MaxEntryMarginUsdt,
+                ExchangeMaxLeverage = exchangeCap,
+                MaintenanceMarginRate = bracket?.Rate ?? 0m,
+                MaintenanceAmount = bracket?.Amount ?? 0m,
                 TakerFeePercent = await connector.GetTakerFeePercentAsync(decision.Symbol, cancellationToken) ?? RiskEngine.DefaultTakerFeePercent,
                 SlippagePercent = RiskEngine.DefaultSlippagePercent
             }
@@ -580,7 +608,8 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             handoff.Request.ClientOrderId + "-sl",
             handoff.Request.ClientOrderId + "-tp",
             cancellationToken,
-            placeTake: false);
+            placeTake: false,
+            lastPriceTrigger: true);
         check.OrderState = "Filled";
         if (!stops.HasWorkingStop)
         {
@@ -617,6 +646,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             Quantity = fill.FilledQuantity,
             DisasterStop = stopPrice,
             RestingStop = stops.HasWorkingStop ? stopPrice : 0m,
+            StopExposed = !stops.HasWorkingStop,
             FollowsWick = followsWick,
             LossReentry = lossReentry
         });
@@ -643,110 +673,165 @@ public sealed class UnexplainedPumpWorker : BackgroundService
     {
         foreach (var ticket in book.Tickets.Where(item => !item.Closed))
         {
-            var position = account.OpenPositions.FirstOrDefault(item =>
-                item.Symbol.Equals(ticket.Symbol, StringComparison.OrdinalIgnoreCase) && item.Side == "Short" && item.Quantity > 0m);
-            if (position is null)
+            try
             {
-                if (account.FuturesBookFresh && now - ticket.EnteredAt > TimeSpan.FromMinutes(2))
-                {
-                    var trailed = ticket.RestingStop > 0m && ticket.DisasterStop > ticket.RestingStop;
-                    if (Finish(ticket, now, trailed ? UnexplainedPumpShort.TurnedUp : "The short is no longer open.") && ticket.WickRetry)
-                    {
-                        _logger.LogInformation(
-                            "UnexplainedPump {Symbol} stopped before the drop started. That high stays open for one more short.",
-                            ticket.Symbol);
-                    }
-                }
-
-                continue;
+                await ManageExitAsync(connector, account, ticket, pump, now, cancellationToken);
             }
-
-            if (position.MarkPrice > 0m && (ticket.BestMark <= 0m || position.MarkPrice < ticket.BestMark))
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                ticket.BestMark = position.MarkPrice;
-                ticket.BestMarkAt = now;
+                _logger.LogWarning(ex, "UnexplainedPump {Symbol} exit check failed. The other open shorts are still checked.", ticket.Symbol);
             }
-
-            if (UnexplainedPumpShort.PromoteClosedLow(
-                    ticket.Entry,
-                    ticket.BestMark,
-                    ticket.BestMarkAt,
-                    ticket.TrailMark,
-                    now,
-                    pump.FastTrailAfterPercent,
-                    out var closedLow))
-            {
-                ticket.TrailMark = closedLow;
-            }
-
-            var mark = position.MarkPrice;
-            var throughHigh = mark > ticket.PumpHigh * (1m + pump.StopBuffer);
-            var expired = now - ticket.EnteredAt >= TimeSpan.FromHours(Math.Max(1, pump.MaxHoldHours));
-            var follow = UnexplainedPumpShort.Follow(
-                ticket.Entry,
-                ticket.TrailMark,
-                ticket.DisasterStop,
-                pump.TrailPercent,
-                pump.TightTrailPercent,
-                pump.TightenAfterPercent);
-            if (follow.Following && follow.Stop > mark && (ticket.RestingStop <= 0m || follow.Stop < ticket.RestingStop))
-            {
-                await RestFollowStopAsync(connector, ticket, follow.Stop, mark, cancellationToken);
-            }
-
-            var bounce = UnexplainedPumpShort.TrailOverrun(follow, mark, ticket.RestingStop)
-                ? UnexplainedPumpShort.TurnedUp
-                : null;
-            if (ticket.StopExposed && mark > 0m)
-            {
-                var guard = follow.Following && follow.Stop > 0m ? follow.Stop : ticket.DisasterStop;
-                if (guard > 0m && mark >= guard)
-                {
-                    bounce ??= follow.Following ? UnexplainedPumpShort.TurnedUp : "The exchange stop was missing. Closed on the mark.";
-                }
-            }
-
-            if (bounce is null && !throughHigh && !expired)
-            {
-                continue;
-            }
-
-            if (bounce is not null)
-            {
-                try
-                {
-                    await connector.CancelAllOrdersAsync(ticket.Symbol, cancellationToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    _logger.LogWarning(ex, "UnexplainedPump {Symbol} old stop was left up while the drop is closed at the market.", ticket.Symbol);
-                }
-            }
-
-            var clientId = ticket.ClientOrderId + (bounce is not null ? "-bn" : throughHigh ? "-hi" : "-tm");
-            await connector.PlaceOrderAsync(
-                new PlaceOrderRequest(clientId, ticket.Symbol, OrderSide.Buy, OrderType.Market, position.Quantity, null, TimeSpan.FromSeconds(5), ReduceOnly: true),
-                cancellationToken);
-            var closeReason = bounce ?? (throughHigh ? "Price went through the band above the pump." : "Hold time elapsed.");
-            if (Finish(ticket, now, closeReason) && ticket.WickRetry)
-            {
-                _logger.LogInformation(
-                    "UnexplainedPump {Symbol} stopped before the drop started. That high stays open for one more short.",
-                    ticket.Symbol);
-            }
-
-            _logger.LogInformation(
-                "UnexplainedPump {Symbol} short closed. {Reason}",
-                ticket.Symbol,
-                ticket.CloseReason);
         }
+    }
+
+    private async Task ManageExitAsync(
+        IExchangeConnector connector,
+        LiveAccountSnapshot account,
+        PumpTicket ticket,
+        UnexplainedPumpOptions pump,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var position = account.OpenPositions.FirstOrDefault(item =>
+            item.Symbol.Equals(ticket.Symbol, StringComparison.OrdinalIgnoreCase) && item.Side == "Short" && item.Quantity > 0m);
+        if (position is null)
+        {
+            if (account.FuturesBookFresh && now - ticket.EnteredAt > TimeSpan.FromMinutes(2))
+            {
+                var trailed = ticket.RestingStop > 0m && ticket.DisasterStop > ticket.RestingStop;
+                if (Finish(ticket, now, trailed ? UnexplainedPumpShort.TurnedUp : "The short is no longer open.") && ticket.WickRetry)
+                {
+                    _logger.LogInformation(
+                        "UnexplainedPump {Symbol} stopped before the drop started. That high stays open for one more short.",
+                        ticket.Symbol);
+                }
+            }
+
+            return;
+        }
+
+        if (position.MarkPrice > 0m && (ticket.BestMark <= 0m || position.MarkPrice < ticket.BestMark))
+        {
+            ticket.BestMark = position.MarkPrice;
+            ticket.BestMarkAt = now;
+        }
+
+        if (UnexplainedPumpShort.PromoteClosedLow(
+                ticket.Entry,
+                ticket.BestMark,
+                ticket.BestMarkAt,
+                ticket.TrailMark,
+                now,
+                pump.FastTrailAfterPercent,
+                out var closedLow))
+        {
+            ticket.TrailMark = closedLow;
+        }
+
+        var mark = position.MarkPrice;
+        var throughHigh = mark > ticket.PumpHigh * (1m + pump.StopBuffer);
+        var expired = now - ticket.EnteredAt >= TimeSpan.FromHours(Math.Max(1, pump.MaxHoldHours));
+        var follow = UnexplainedPumpShort.Follow(
+            ticket.Entry,
+            ticket.TrailMark,
+            ticket.DisasterStop,
+            pump.TrailPercent,
+            pump.TightTrailPercent,
+            pump.TightenAfterPercent);
+        string? passed = null;
+        if (follow.Following && follow.Stop > mark && (ticket.RestingStop <= 0m || follow.Stop < ticket.RestingStop))
+        {
+            if (await RestFollowStopAsync(connector, ticket, follow.Stop, mark, cancellationToken))
+            {
+                passed = UnexplainedPumpShort.TurnedUp;
+            }
+        }
+        else if (!follow.Following && ticket.RestingStop <= 0m && ticket.DisasterStop > mark)
+        {
+            var placed = await PlaceRestingStopAsync(connector, ticket, ticket.DisasterStop, cancellationToken);
+            if (placed.HasWorkingStop)
+            {
+                ticket.RestingStop = ticket.DisasterStop;
+                ticket.StopExposed = false;
+                _logger.LogInformation("UnexplainedPump {Symbol} exchange stop is back at {Stop}.", ticket.Symbol, ticket.DisasterStop);
+            }
+            else
+            {
+                ticket.StopExposed = true;
+                if (ProtectiveOrderMath.IsImmediateTrigger(placed.StopError))
+                {
+                    passed = UnexplainedPumpShort.StopPassed;
+                }
+            }
+        }
+
+        var bounce = passed ?? (UnexplainedPumpShort.TrailOverrun(follow, mark, ticket.RestingStop)
+            ? UnexplainedPumpShort.TurnedUp
+            : null);
+        if (ticket.StopExposed && mark > 0m)
+        {
+            var guard = follow.Following && follow.Stop > 0m ? follow.Stop : ticket.DisasterStop;
+            if (guard > 0m && mark >= guard)
+            {
+                bounce ??= follow.Following ? UnexplainedPumpShort.TurnedUp : "The exchange stop was missing. Closed on the mark.";
+            }
+        }
+
+        if (bounce is null && !throughHigh && !expired)
+        {
+            return;
+        }
+
+        if (bounce is not null)
+        {
+            try
+            {
+                await connector.CancelAllOrdersAsync(ticket.Symbol, cancellationToken);
+                ticket.RestingStop = 0m;
+                ticket.StopExposed = true;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "UnexplainedPump {Symbol} old stop was left up while the drop is closed at the market.", ticket.Symbol);
+            }
+        }
+
+        ticket.CloseAttempts++;
+        var clientId = ticket.ClientOrderId + (bounce is not null ? "-bn" : throughHigh ? "-hi" : "-tm")
+            + (ticket.CloseAttempts > 1 ? ticket.CloseAttempts.ToString(CultureInfo.InvariantCulture) : string.Empty);
+        var closed = await connector.PlaceOrderAsync(
+            new PlaceOrderRequest(clientId, ticket.Symbol, OrderSide.Buy, OrderType.Market, position.Quantity, null, TimeSpan.FromSeconds(5), ReduceOnly: true),
+            cancellationToken);
+        if (closed.FilledQuantity < position.Quantity)
+        {
+            _logger.LogWarning(
+                "UnexplainedPump {Symbol} close filled {Filled} of {Quantity}. The short stays tracked and is closed again on the next check.",
+                ticket.Symbol,
+                closed.FilledQuantity,
+                position.Quantity);
+            return;
+        }
+
+        var closeReason = bounce ?? (throughHigh ? "Price went through the band above the pump." : "Hold time elapsed.");
+        if (Finish(ticket, now, closeReason) && ticket.WickRetry)
+        {
+            _logger.LogInformation(
+                "UnexplainedPump {Symbol} stopped before the drop started. That high stays open for one more short.",
+                ticket.Symbol);
+        }
+
+        _logger.LogInformation(
+            "UnexplainedPump {Symbol} short closed. {Reason}",
+            ticket.Symbol,
+            ticket.CloseReason);
     }
 
     /// <summary>
     /// Pulls the resting buy stop down to <paramref name="stop"/>. The previous stop is put back if the new one is rejected,
-    /// so a failed ratchet does not leave the short naked.
+    /// so a failed ratchet does not leave the short naked. True when the last price is already through the new stop:
+    /// the drop has turned up and the short is closed at the market.
     /// </summary>
-    private async Task RestFollowStopAsync(
+    private async Task<bool> RestFollowStopAsync(
         IExchangeConnector connector,
         PumpTicket ticket,
         decimal stop,
@@ -766,13 +851,13 @@ public sealed class UnexplainedPumpWorker : BackgroundService
 
         if (price <= mark)
         {
-            return;
+            return false;
         }
 
         var previous = ticket.RestingStop;
         if (previous > 0m && price >= previous)
         {
-            return;
+            return false;
         }
         try
         {
@@ -781,30 +866,40 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "UnexplainedPump {Symbol} follow stop was left where it is.", ticket.Symbol);
-            return;
+            return false;
         }
 
         ticket.RestingStop = 0m;
-        if (await PlaceRestingStopAsync(connector, ticket, price, cancellationToken))
+        var placed = await PlaceRestingStopAsync(connector, ticket, price, cancellationToken);
+        if (placed.HasWorkingStop)
         {
             ticket.RestingStop = price;
             ticket.StopExposed = false;
             _logger.LogInformation("UnexplainedPump {Symbol} follow stop is {Stop}.", ticket.Symbol, price);
-            return;
+            return false;
         }
 
-        if (previous > mark && await PlaceRestingStopAsync(connector, ticket, previous, cancellationToken))
+        var passed = ProtectiveOrderMath.IsImmediateTrigger(placed.StopError);
+        if (previous > mark && (await PlaceRestingStopAsync(connector, ticket, previous, cancellationToken)).HasWorkingStop)
         {
             ticket.RestingStop = previous;
             _logger.LogWarning("UnexplainedPump {Symbol} follow stop was not accepted. The previous stop is back at {Stop}.", ticket.Symbol, previous);
-            return;
+        }
+        else
+        {
+            ticket.StopExposed = true;
+            _logger.LogWarning("UnexplainedPump {Symbol} has no resting stop. The next mark through the line closes it.", ticket.Symbol);
         }
 
-        ticket.StopExposed = true;
-        _logger.LogWarning("UnexplainedPump {Symbol} has no resting stop. The next mark through the line closes it.", ticket.Symbol);
+        if (passed)
+        {
+            _logger.LogInformation("UnexplainedPump {Symbol} last price is already through the follow stop {Stop}. The short is closed at the market.", ticket.Symbol, price);
+        }
+
+        return passed;
     }
 
-    private async Task<bool> PlaceRestingStopAsync(
+    private async Task<ProtectiveStopsResult> PlaceRestingStopAsync(
         IExchangeConnector connector,
         PumpTicket ticket,
         decimal price,
@@ -812,7 +907,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
     {
         ticket.StopRevision++;
         var id = ticket.ClientOrderId + "-s" + ticket.StopRevision.ToString(CultureInfo.InvariantCulture);
-        var placed = await connector.PlaceClosePositionStopsAsync(
+        return await connector.PlaceClosePositionStopsAsync(
             ticket.Symbol,
             OrderSide.Buy,
             price,
@@ -820,8 +915,8 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             id,
             id + "t",
             cancellationToken,
-            placeTake: false);
-        return placed.HasWorkingStop;
+            placeTake: false,
+            lastPriceTrigger: true);
     }
 
     private async Task<PumpNewsVerdict> NewsAsync(
@@ -865,9 +960,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return PumpNewsVerdict.Incomplete("News AI has no key, so this rise was not judged. No short.");
         }
 
-        if (_modelCallsThisCycle >= 1)
+        if (_modelCallsThisCycle >= 3)
         {
-            return PumpNewsVerdict.Incomplete("Waiting for the model. This coin is not sent again until the previous coin is finished.");
+            return PumpNewsVerdict.Incomplete("Waiting for the model. This coin is judged on the next scan.");
         }
 
         _modelCallsThisCycle++;
@@ -1011,6 +1106,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         public decimal RestingStop { get; set; }
         public int StopRevision { get; set; }
         public bool StopExposed { get; set; }
+        public int CloseAttempts { get; set; }
         public decimal? RealizedPnl { get; set; }
         public bool Closed { get; set; }
         public DateTimeOffset? ClosedAt { get; set; }

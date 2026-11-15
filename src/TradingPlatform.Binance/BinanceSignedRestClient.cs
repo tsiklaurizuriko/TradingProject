@@ -276,7 +276,8 @@ public sealed class BinanceSignedRestClient
         decimal triggerPrice,
         string clientAlgoId,
         CancellationToken cancellationToken,
-        bool priceProtect = true)
+        bool priceProtect = true,
+        bool lastPriceTrigger = false)
     {
         var fields = BinanceConditionalAlgoOrder.PlaceFields(
             symbol,
@@ -284,7 +285,8 @@ public sealed class BinanceSignedRestClient
             type,
             triggerPrice,
             clientAlgoId,
-            priceProtect);
+            priceProtect,
+            lastPriceTrigger);
         return SendAsync(
             _futures,
             HttpMethod.Post,

@@ -19,7 +19,8 @@ public static class BinanceConditionalAlgoOrder
         string type,
         decimal triggerPrice,
         string clientAlgoId,
-        bool priceProtect)
+        bool priceProtect,
+        bool lastPriceTrigger = false)
     {
         return new Dictionary<string, string>
         {
@@ -29,8 +30,8 @@ public static class BinanceConditionalAlgoOrder
             ["type"] = type,
             ["triggerPrice"] = BinanceHmac.FormatDecimal(triggerPrice),
             ["closePosition"] = "true",
-            ["workingType"] = "MARK_PRICE",
-            ["priceProtect"] = priceProtect ? "TRUE" : "FALSE",
+            ["workingType"] = lastPriceTrigger ? "CONTRACT_PRICE" : "MARK_PRICE",
+            ["priceProtect"] = priceProtect && !lastPriceTrigger ? "TRUE" : "FALSE",
             ["clientAlgoId"] = clientAlgoId,
             ["newOrderRespType"] = "RESULT"
         };

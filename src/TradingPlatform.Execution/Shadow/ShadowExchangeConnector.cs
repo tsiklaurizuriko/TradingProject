@@ -154,7 +154,8 @@ public sealed class ShadowExchangeConnector : IExchangeConnector
         CancellationToken cancellationToken = default,
         bool placeStop = true,
         bool placeTake = true,
-        bool acceptExisting = true)
+        bool acceptExisting = true,
+        bool lastPriceTrigger = false)
     {
         var marks = await MarksAsync(cancellationToken);
         decimal? mark = marks.TryGetValue(symbol, out var value) ? value : null;

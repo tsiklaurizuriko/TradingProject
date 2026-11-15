@@ -48,7 +48,7 @@ public sealed record UnexplainedPumpDecision(
 
 /// <summary>
 /// The reversal is confirmed when the high's 15-minute bar has closed and price has settled
-/// between 30% and 60% under that high. The protective buy is 7% above the fill, not the break bar.
+/// between 30% and 60% under that high. The protective buy is 6.5% above the fill, not the break bar.
 /// </summary>
 public readonly record struct DumpBreak(bool Confirmed, decimal BreakHigh, string Reason)
 {
@@ -58,7 +58,7 @@ public readonly record struct DumpBreak(bool Confirmed, decimal BreakHigh, strin
 }
 
 /// <summary>
-/// 125% in the last 24 hours and no public catalyst. The short opens once price and a closed 15-minute bar
+/// 150% in the last 24 hours and no public catalyst. The short opens once price and a closed 15-minute bar
 /// are 30% to 60% off that high; nearer the high most pumps print a new high first. The follow stop then uses the low
 /// of the last closed 15-minute bar until the drop is 20% under the entry, and the last closed 5-minute bar after that.
 /// Profit is taken when price turns up through that trail, and the short is closed after 48 hours either way.
@@ -166,6 +166,18 @@ public static class UnexplainedPumpShort
         return DumpBreak.Ready(0m);
     }
 
+    /// <summary>A fresh price is still between <paramref name="minDrop"/> and <paramref name="maxDrop"/> under the high.</summary>
+    public static bool InEntryZone(decimal pumpHigh, decimal price, decimal minDrop, decimal maxDrop)
+    {
+        if (pumpHigh <= 0m || price <= 0m)
+        {
+            return false;
+        }
+
+        var drop = (pumpHigh - price) / pumpHigh;
+        return drop >= minDrop && drop <= maxDrop;
+    }
+
     /// <summary>
     /// Where the protective buy sits. <see cref="PumpFollow.Following"/> is true once the stop has moved
     /// under the original disaster stop. A shallow dip leaves that disaster stop in place.
@@ -174,6 +186,9 @@ public static class UnexplainedPumpShort
 
     /// <summary>Shown when the trail is hit. The drop gave back a real bounce off its low.</summary>
     public const string TurnedUp = "The drop turned up. Profit taken.";
+
+    /// <summary>Shown when the exchange refused the stop because the last price was already through it.</summary>
+    public const string StopPassed = "Price was already through the stop. Closed at the market.";
 
     /// <summary>
     /// The short follows the lowest mark and the stop only moves down. Until the trail sits under the
@@ -393,7 +408,7 @@ public static class UnexplainedPumpShort
     /// After a loss, the same pump may be shorted this many more times before the 24-hour rise cools.
     /// Shorting again after a win lost money, so a win still waits for the cool-down.
     /// </summary>
-    public const int MaxLossReentries = 2;
+    public const int MaxLossReentries = 3;
 
     /// <summary>A stop this soon, with less than this much favorable movement, never started the drop.</summary>
     public const decimal WickFavorablePercent = 1m;
@@ -488,9 +503,12 @@ public static class UnexplainedPumpShort
             : "This pump was already shorted.";
     }
 
-    /// <summary>10x Isolated leaves about 9% to liquidation. A wider exchange stop is rejected.</summary>
-    public const decimal MaxStopPercent = 7m;
-    public const decimal OrderLeverage = 10m;
+    /// <summary>
+    /// 9x Isolated leaves about 8.9% to liquidation at a 2% maintenance rate, so a 6.5% stop still fills before liquidation
+    /// after about 2% slippage. Small pump coins often carry 2–2.5% maintenance; 10x left only about 7.5%.
+    /// </summary>
+    public const decimal MaxStopPercent = 6.5m;
+    public const decimal OrderLeverage = 9m;
     public const decimal MaxEntryMarginUsdt = 20m;
     public const decimal RiskPerTradePercent = 8m;
     public const decimal MaxPortfolioRiskPercent = 40m;
@@ -506,14 +524,14 @@ public static class UnexplainedPumpShort
         return distance <= 0m ? 0m : Math.Round(distance, 2, MidpointRounding.AwayFromZero);
     }
 
-    /// <summary>Exchange stop. The 50% band above the high stays the software exit. This cap is what 10x can hold.</summary>
+    /// <summary>Exchange stop. The 50% band above the high stays the software exit. This cap is what 9x can hold.</summary>
     public static decimal OrderStopPercent(decimal entry, decimal pumpHigh, decimal buffer)
     {
         var distance = StopPercent(entry, pumpHigh, buffer);
         return distance <= 0m ? 0m : Math.Min(distance, MaxStopPercent);
     }
 
-    /// <summary>Buy stop 7% above the fill. Measured from the fill so a fast print cannot open the short through its stop.</summary>
+    /// <summary>Buy stop 6.5% above the fill. Measured from the fill so a fast print cannot open the short through its stop.</summary>
     public static decimal DisasterStopPrice(decimal fill) =>
         fill <= 0m ? 0m : fill * (1m + MaxStopPercent / 100m);
 

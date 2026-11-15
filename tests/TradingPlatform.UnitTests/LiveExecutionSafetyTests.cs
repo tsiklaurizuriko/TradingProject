@@ -309,6 +309,15 @@ public sealed class OrderRecoveryTests
     }
 
     [Fact]
+    public void A_stop_the_price_already_passed_is_recognised()
+    {
+        ProtectiveOrderMath.IsImmediateTrigger("""Binance 400 {"code":-2021,"msg":"Order would immediately trigger."}""").Should().BeTrue();
+        ProtectiveOrderMath.IsImmediateTrigger("Order would immediately trigger.").Should().BeTrue();
+        ProtectiveOrderMath.IsImmediateTrigger("""Binance 400 {"code":-4509,"msg":"GTE can only be used with open positions."}""").Should().BeFalse();
+        ProtectiveOrderMath.IsImmediateTrigger(null).Should().BeFalse();
+    }
+
+    [Fact]
     public void Exit_booking_matches_for_a_partial_and_a_full_close()
     {
         var partial = PositionFillBook.Exit(PositionSide.Long, 1m, 100m, 0.4m, 110m, 0.1m);

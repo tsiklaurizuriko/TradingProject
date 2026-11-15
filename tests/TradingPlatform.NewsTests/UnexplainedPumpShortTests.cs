@@ -153,13 +153,13 @@ public sealed class UnexplainedPumpShortTests
     }
 
     [Fact]
-    public void A_wide_pump_stop_is_capped_so_ten_times_leverage_can_enter()
+    public void A_wide_pump_stop_is_capped_so_nine_times_leverage_can_enter()
     {
         UnexplainedPumpShort.StopPercent(1.2818m, 1.43m, 0.50m).Should().Be(67.34m);
-        UnexplainedPumpShort.OrderStopPercent(1.2818m, 1.43m, 0.50m).Should().Be(7m);
-        UnexplainedPumpShort.OrderLeverage.Should().Be(10m);
+        UnexplainedPumpShort.OrderStopPercent(1.2818m, 1.43m, 0.50m).Should().Be(6.5m);
+        UnexplainedPumpShort.OrderLeverage.Should().Be(9m);
         UnexplainedPumpShort.MaxEntryMarginUsdt.Should().Be(20m);
-        UnexplainedPumpShort.DisasterStopPrice(0.0100m).Should().Be(0.0107m);
+        UnexplainedPumpShort.DisasterStopPrice(0.0100m).Should().Be(0.01065m);
     }
 
     [Fact]
@@ -194,16 +194,28 @@ public sealed class UnexplainedPumpShortTests
         UnexplainedPumpShort.BounceExit(follow, follow.Stop).Should().Contain("turned up");
     }
 
+    [Theory]
+    [InlineData(0.70, true)]
+    [InlineData(0.40, true)]
+    [InlineData(0.723, false)]
+    [InlineData(0.39, false)]
+    [InlineData(0, false)]
+    public void A_fresh_price_must_still_be_thirty_to_sixty_percent_under_the_high(double price, bool inside)
+    {
+        UnexplainedPumpShort.InEntryZone(1m, (decimal)price, 0.30m, 0.60m).Should().Be(inside);
+    }
+
     [Fact]
-    public void Pump_defaults_short_one_hundred_twenty_five_percent_pumps_thirty_to_sixty_percent_off_the_high()
+    public void Pump_defaults_short_coins_up_150_percent_thirty_to_sixty_percent_off_the_high_checked_every_minute()
     {
         var options = new UnexplainedPumpOptions();
-        options.MinRise.Should().Be(1.25m);
+        options.MinRise.Should().Be(1.5m);
+        options.PollMinutes.Should().Be(1);
         options.ReversalDrop.Should().Be(0.30m);
         options.MaxDropFromHigh.Should().Be(0.60m);
-        options.TrailPercent.Should().Be(40m);
-        options.TightTrailPercent.Should().Be(25m);
-        options.TightenAfterPercent.Should().Be(40m);
+        options.TrailPercent.Should().Be(30m);
+        options.TightTrailPercent.Should().Be(20m);
+        options.TightenAfterPercent.Should().Be(30m);
         options.FastTrailAfterPercent.Should().Be(20m);
     }
 
@@ -393,15 +405,15 @@ public sealed class UnexplainedPumpShortTests
     }
 
     [Fact]
-    public void A_loss_is_shorted_again_in_the_same_pump_twice()
+    public void A_loss_is_shorted_again_in_the_same_pump_three_times()
     {
         UnexplainedPumpShort.LossReentry(cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0).Should().BeTrue();
         UnexplainedPumpShort.ReentryBlock(false, 0.00745m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0)
             .Should().BeNull();
-        UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 1)
-            .Should().BeNull();
         UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 2)
-            .Should().Be("This pump already lost 3 shorts. It waits for the rise to cool.");
+            .Should().BeNull();
+        UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 3)
+            .Should().Be("This pump already lost 4 shorts. It waits for the rise to cool.");
         UnexplainedPumpShort.ReentryBlock(false, 0.014888m, 0.011798m, cooled: false, wickRetryOpen: false, lost: false, lossReentries: 0)
             .Should().Be("This pump is still running.");
         UnexplainedPumpShort.ReentryBlock(true, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0)
