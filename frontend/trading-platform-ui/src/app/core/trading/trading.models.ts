@@ -1251,6 +1251,50 @@ export interface NewsActivityItem {
   confidence: number | null;
   impact: number | null;
   alreadyPricedIn: number | null;
+  reason?: string | null;
+}
+
+export interface NewsOrderItem {
+  coin: string;
+  side: string;
+  headline: string;
+  url: string | null;
+  status: string;
+  exchangeOrderId: string | null;
+  entry: number;
+  quantity: number;
+  stopLoss: number;
+  takeProfit: number;
+  fees: number;
+  requestedAt: string;
+  filledAt: string | null;
+  closedAt: string | null;
+  exitReason: string | null;
+  realizedPnl: number | null;
+  unrealizedPnl: number | null;
+  horizonMinutes: number;
+  newsToFillMs: number | null;
+  riskReason: string | null;
+}
+
+export interface NewsReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface NewsStatsDto {
+  since: string;
+  articles: number;
+  analyzed: number;
+  analyzedOk: number;
+  decisions: number;
+  signals: number;
+  orders: number;
+  openPositions: number;
+  wins: number;
+  losses: number;
+  realizedPnl: number;
+  rejections: NewsReasonCount[];
 }
 
 export interface NewsDeskDto {
@@ -1276,7 +1320,6 @@ export interface NewsDeskDto {
   items?: NewsFeedItem[];
   activity?: NewsActivityItem[];
   providers?: NewsProviderHealthItem[];
-  pump?: UnexplainedPumpDesk;
 }
 
 export interface UnexplainedPumpPosition {

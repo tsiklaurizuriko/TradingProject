@@ -336,13 +336,13 @@ export class PositionTableComponent {
                     <td class="num">{{ qty(row.quantity) }}</td>
                     <td class="num">{{ price(row.entryPrice) }}</td>
                     <td class="num">{{ price(row.exitPrice) }}</td>
-                    <td class="num" [class]="pnlClass(row.pnL)">{{ signedMoney(row.pnL) }}</td>
+                    <td class="num" [class]="pnlClass(row.exitPrice == null ? null : row.pnL)">{{ row.exitPrice == null ? '—' : signedMoney(row.pnL) }}</td>
                     @if (row.closedAt && row.netPnL != null) {
                       <td class="num" [class]="pnlClass(row.netPnL)">{{ signedMoney(row.netPnL) }}</td>
                     } @else {
                       <td class="num muted" [attr.title]="row.netPendingReason || null">{{ row.closedAt ? 'Pending fees' : '—' }}</td>
                     }
-                    <td class="num" [class]="pnlClass(row.pnLPercent)">{{ row.closedAt ? pct(row.pnLPercent) : '—' }}</td>
+                    <td class="num" [class]="pnlClass(row.exitPrice == null ? null : row.pnLPercent)">{{ row.closedAt && row.exitPrice != null ? pct(row.pnLPercent) : '—' }}</td>
                   </tr>
                 }
               </tbody>

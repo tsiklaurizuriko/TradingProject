@@ -28,6 +28,8 @@ public static class NewsRejection
     public const string EventAlreadyTraded = "EVENT_ALREADY_TRADED";
     public const string LookAhead = "LOOKAHEAD";
     public const string LowImpact = "LOW_IMPACT";
+    public const string AiDeclined = "AI_DECLINED";
+    public const string Stablecoin = "STABLECOIN";
 
     public static bool IsRetryable(string? code) =>
         code is AiAnalysisFailed or InvalidAiResponse or InsufficientMarketData or StaleMarketData;
@@ -186,7 +188,7 @@ public static class NewsAnalysisPrompt
         var system = new StringBuilder();
         system.AppendLine("promptVersion: " + options.Ai.PromptVersion);
         system.AppendLine("You analyze crypto and financial news for a Binance USD-M futures desk.");
-        system.AppendLine("Explain the event. Do not classify it from a word list and do not recommend an order.");
+        system.AppendLine("Explain the event. Do not classify it from a word list. Do not suggest size, entry, stop, or leverage.");
         system.AppendLine("Answer: what happened, why it happened, who is affected, why the market should care, how important it is, whether it is confirmed or a rumor, whether it is new, whether the article says the market already reacted, the expected reaction, and the expected time horizon.");
         system.AppendLine("Use only symbols from the allowed Binance USD-M list. Never invent a symbol.");
         system.AppendLine("Mark one primary asset when a single coin is clearly affected. Secondary assets need direct evidence. Market-wide effects are not orders.");
@@ -195,6 +197,9 @@ public static class NewsAnalysisPrompt
         system.AppendLine("""
             {"eventType":"","verificationStatus":"","sourceReliability":0,"overallConfidence":0,"impact":0,"novelty":0,"alreadyPricedIn":0,"expectedHorizon":"4h","marketMechanism":"","affectedAssets":[{"symbol":"","role":"PRIMARY|SECONDARY|MARKET_WIDE","direction":"LONG|SHORT|NEUTRAL|UNCERTAIN","impact":0,"confidence":0,"reason":""}],"riskFlags":[],"shouldConsiderTrading":false}
             """);
+        system.AppendLine("The shape shows field types only. Set every value from the articles.");
+        system.AppendLine("shouldConsiderTrading is true only when all of these hold: a specific allowed coin is the PRIMARY asset with direction LONG or SHORT; the event is a new, confirmed catalyst for that coin itself (for example a listing, delisting, hack, exploit, unlock, ETF decision, or major integration); and the article does not say the move already happened.");
+        system.AppendLine("shouldConsiderTrading is false for price recaps, liquidation reports, market commentary, analyst opinions, promotions, competitions, macro news, and anything that moves the whole market rather than one coin.");
         system.AppendLine("expectedHorizon is how long the effect should still matter. Write a duration such as 30m, 4h, or 2d.");
         system.AppendLine("eventType is one of: listing, delisting, hack, exploit, security incident, regulatory, etf, institutional adoption, partnership, acquisition, protocol upgrade, mainnet, token unlock, tokenomics, governance, funding, financing, exchange announcement, legal, macro, market structure, liquidation, bankruptcy, product launch, major integration, staking, chain outage, bridge incident, stablecoin event, other.");
         system.AppendLine("verificationStatus is confirmed, official, verified, rumor, speculative, or unverified.");

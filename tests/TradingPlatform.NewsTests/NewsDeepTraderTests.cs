@@ -325,6 +325,34 @@ public sealed class NewsDeepTraderTests
     }
 
     [Fact]
+    public void A_declined_analysis_has_its_own_rejection_code()
+    {
+        var (item, facts, candles, when, options) = Ready();
+        item.ShouldConsiderTrading = false;
+        Decide(item, facts, candles, when, options).RejectionCode.Should().Be(NewsRejection.AiDeclined);
+    }
+
+    [Fact]
+    public void A_stablecoin_is_not_traded_on_news()
+    {
+        var (item, facts, candles, when, options) = Ready();
+        item.PrimaryAsset = "USDC";
+        item.Assets = ["USDC"];
+        item.AffectedAssets[0].Symbol = "USDCUSDT";
+        item.AffectedAssets[0].BaseAsset = "USDC";
+        NewsTradeDecisionEngine.Decide(item, new NewsAssetContext("USDCUSDT", "USDC"), when, candles, facts with { Symbol = "USDCUSDT" }, options)
+            .RejectionCode.Should().Be(NewsRejection.Stablecoin);
+    }
+
+    [Fact]
+    public void Prompt_explains_when_to_consider_trading()
+    {
+        var (system, _) = NewsAnalysisPrompt.Build(EventArticle(), AiOptions(), ["SOLUSDT"]);
+        system.Should().NotContain("do not recommend an order");
+        system.Should().Contain("shouldConsiderTrading is true only when");
+    }
+
+    [Fact]
     public void Prompt_carries_the_article_and_version_and_no_market_numbers()
     {
         var item = EventArticle();

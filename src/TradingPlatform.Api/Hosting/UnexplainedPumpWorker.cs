@@ -26,6 +26,12 @@ namespace TradingPlatform.Api.Hosting;
 public sealed class UnexplainedPumpWorker : BackgroundService
 {
     private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+
+    /// <summary>
+    /// An account read that began before a margin top-up can finish after it and still show the old liquidation price.
+    /// Reads inside this window are not trusted for another top-up.
+    /// </summary>
+    private static readonly TimeSpan MarginSettle = TimeSpan.FromSeconds(60);
     private readonly IServiceScopeFactory _scopes;
     private readonly IHttpClientFactory _http;
     private readonly IHostEnvironment _environment;
@@ -58,7 +64,23 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             var pump = _options.CurrentValue.UnexplainedPump ?? new UnexplainedPumpOptions();
             if (!pump.Enabled)
             {
-                await Delay(TimeSpan.FromMinutes(1), stoppingToken);
+                // No new shorts, but a short that is already open keeps its stop, follow and hold limit.
+                var stillOpen = false;
+                try
+                {
+                    stillOpen = await GuardOpenShortsAsync(pump, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Unexplained-pump exit check failed while new shorts are off.");
+                    stillOpen = true;
+                }
+
+                await Delay(stillOpen ? TimeSpan.FromSeconds(15) : TimeSpan.FromMinutes(1), stoppingToken);
                 continue;
             }
 
@@ -74,6 +96,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             catch (Exception ex)
             {
                 _logger.LogWarning(ex, "Unexplained-pump cycle failed. Open shorts were not changed by the failed cycle.");
+
+                // The 15-second guard still runs; it returns at once when no short is open.
+                open = true;
             }
 
             var wait = TimeSpan.FromMinutes(Math.Max(1, pump.PollMinutes));
@@ -113,7 +138,6 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         using var scope = _scopes.CreateScope();
         var scanner = scope.ServiceProvider.GetRequiredService<IMarketScanner>();
         var market = scope.ServiceProvider.GetRequiredService<IPublicMarketDataClient>();
-        var rows = await scanner.ScanAsync(cancellationToken);
         var root = FindRepo(_environment.ContentRootPath);
         var book = await LoadAsync(StatePath(root), cancellationToken);
         book.Asks ??= [];
@@ -123,7 +147,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         var liveEntries = trading.VenueKind == TradingVenueKind.Live && trading.EntriesEnabled;
         IExchangeConnector? connector = null;
         LiveAccountSnapshot account = scope.ServiceProvider.GetRequiredService<ILiveAccountCache>().Current;
-        if (liveEntries)
+
+        // Open shorts are managed whenever the venue is live. Turning entries off stops new orders, not exits.
+        if (trading.VenueKind == TradingVenueKind.Live)
         {
             connector = await ConnectorAsync(scope.ServiceProvider, cancellationToken);
             if (connector is not null)
@@ -135,6 +161,8 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             }
         }
 
+        // After the exits, so a market scan that fails does not leave an open short unmanaged.
+        var rows = await scanner.ScanAsync(cancellationToken);
         var candidates = rows
             .Where(row => row.QuoteVolume24h >= pump.MinQuoteVolume && row.LastPrice > 0m && row.High24h > 0m)
             .Select(row => (Row: row, Rise: UnexplainedPumpShort.TryOneDayRise(row.High24h, row.LastPrice, row.PriceChangePercent, out var rise) ? rise : 0m))
@@ -210,7 +238,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         }
 
         var trading = scope.ServiceProvider.GetRequiredService<IOptions<TradingOptions>>().Value;
-        if (trading.VenueKind != TradingVenueKind.Live || !trading.EntriesEnabled)
+        if (trading.VenueKind != TradingVenueKind.Live)
         {
             return false;
         }
@@ -438,7 +466,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
-        // 20 USDT margin at 9x. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
+        // 7% of equity as margin at 9x, at most 100 USDT. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
         var profile = Copy(source, stopPercent, 80m, UnexplainedPumpShort.OrderLeverage);
         profile.RiskPerTradePercent = UnexplainedPumpShort.RiskPerTradePercent;
         profile.MaxPortfolioRiskPercent = UnexplainedPumpShort.MaxPortfolioRiskPercent;
@@ -474,10 +502,23 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             drawdown = BotEngine.DrawdownPercent(peak, lastPointAt, account.FuturesEquity, now);
         }
 
+        var entryMargin = UnexplainedPumpShort.EntryMargin(equity);
         var exchangeCap = await connector.GetMaxIsolatedLeverageAsync(decision.Symbol, cancellationToken);
         var leverageCeiling = exchangeCap > 0 ? Math.Min(exchangeCap, UnexplainedPumpShort.OrderLeverage) : UnexplainedPumpShort.OrderLeverage;
         var bracket = await connector.GetMaintenanceBracketAsync(
-            decision.Symbol, UnexplainedPumpShort.MaxEntryMarginUsdt * leverageCeiling, cancellationToken);
+            decision.Symbol, entryMargin * leverageCeiling, cancellationToken);
+        var maintenanceRate = bracket?.Rate ?? RiskEngine.DefaultMaintenanceMarginRate;
+        var liquidationBuffer = profile.MinimumLiquidationSafetyBufferPercent > 0m ? profile.MinimumLiquidationSafetyBufferPercent : 1m;
+        var topUp = UnexplainedPumpShort.TopUpMargin(leverageCeiling, maintenanceRate, bracket?.Amount ?? 0m, liquidationBuffer, entryMargin);
+        if (topUp > 0m)
+        {
+            _logger.LogInformation(
+                "UnexplainedPump {Symbol} maintenance margin is {Rate}. {TopUp} USDT is added to the position after the fill so the stop clears liquidation.",
+                decision.Symbol,
+                maintenanceRate,
+                topUp);
+        }
+
         var openPump = book.Tickets.Count(ticket =>
             !ticket.Closed
             && account.OpenPositions.Any(position => position.Symbol.Equals(ticket.Symbol, StringComparison.OrdinalIgnoreCase) && position.Side == "Short"));
@@ -502,10 +543,11 @@ public sealed class UnexplainedPumpWorker : BackgroundService
                 MinQuantity = filter.MinQuantity,
                 MinNotional = filter.MinNotional,
                 QuantityPrecision = filter.QuantityPrecision,
-                MaxMarginUsdt = UnexplainedPumpShort.MaxEntryMarginUsdt,
+                MaxMarginUsdt = entryMargin,
                 ExchangeMaxLeverage = exchangeCap,
                 MaintenanceMarginRate = bracket?.Rate ?? 0m,
                 MaintenanceAmount = bracket?.Amount ?? 0m,
+                ExtraIsolatedMarginUsdt = topUp,
                 TakerFeePercent = await connector.GetTakerFeePercentAsync(decision.Symbol, cancellationToken) ?? RiskEngine.DefaultTakerFeePercent,
                 SlippagePercent = RiskEngine.DefaultSlippagePercent
             }
@@ -566,30 +608,69 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         var reconciliation = services.GetRequiredService<ReconciliationState>();
         var leverage = (int)Math.Max(1m, Math.Floor(handoff.Leverage));
         await connector.PrepareSymbolRiskAsync(decision.Symbol, MarginMode.Isolated, leverage, cancellationToken);
-        var fill = await NewsTradeAdapter.SubmitAsync(
-            connector,
-            handoff.Request,
-            new LiveEntryFacts(
-                TradingMode.Live,
-                trading.EntriesEnabled,
-                trading.KillSwitchEnabled,
-                reconciliation.IsFresh(now, TimeSpan.FromSeconds(Math.Max(1, trading.ReconciliationMaxAgeSeconds))),
-                reconciliation.BlockReason is not null,
-                true,
-                true,
-                true,
-                false),
-            cancellationToken);
+
+        // Reconciliation runs every few seconds while this cycle reads news, so freshness is judged at send time, not cycle start.
+        var entryFacts = new LiveEntryFacts(
+            TradingMode.Live,
+            trading.EntriesEnabled,
+            trading.KillSwitchEnabled,
+            reconciliation.IsFresh(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(Math.Max(1, trading.ReconciliationMaxAgeSeconds))),
+            reconciliation.BlockReason is not null,
+            true,
+            true,
+            true,
+            false);
+        var gate = LiveEntryGate.Block(entryFacts);
+        if (gate is not null)
+        {
+            check.OrderState = "Rejected";
+            check.Reason = gate;
+            _logger.LogWarning("UnexplainedPump {Symbol} order was not sent. {Reason}", decision.Symbol, gate);
+            return;
+        }
+
+        var fill = await NewsTradeAdapter.SubmitAsync(connector, handoff.Request, entryFacts, cancellationToken);
         if (fill is null || fill.FilledQuantity <= 0m)
         {
             check.OrderState = "Rejected";
             check.Reason = "The order was not filled.";
-            _logger.LogInformation("UnexplainedPump {Symbol} order was not filled.", decision.Symbol);
+            _logger.LogWarning("UnexplainedPump {Symbol} order was sent but not filled.", decision.Symbol);
             return;
         }
 
         var fillPrice = fill.AverageFillPrice is > 0m ? fill.AverageFillPrice.Value : decision.EntryPrice;
         var stopPrice = UnexplainedPumpShort.DisasterStopPrice(fillPrice);
+        string? marginNote = null;
+        var marginAdded = 0m;
+        if (topUp > 0m)
+        {
+            var added = await connector.AddIsolatedMarginAsync(decision.Symbol, topUp, cancellationToken);
+            if (!added)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
+                added = await connector.AddIsolatedMarginAsync(decision.Symbol, topUp, cancellationToken);
+            }
+            if (added)
+            {
+                marginAdded = topUp;
+                marginNote = "Added " + topUp.ToString("0.00", CultureInfo.InvariantCulture) + " USDT margin so the stop clears liquidation.";
+            }
+            else
+            {
+                var liquidation = UnexplainedPumpShort.ShortLiquidationPercent(
+                    handoff.Leverage, maintenanceRate, bracket?.Amount ?? 0m, fill.FilledQuantity * fillPrice);
+                var inside = UnexplainedPumpShort.FallbackStopPercent(liquidation, liquidationBuffer);
+                if (inside > 0m)
+                {
+                    stopPrice = UnexplainedPumpShort.StopPrice(fillPrice, inside);
+                }
+
+                marginNote = "Extra margin was not accepted. The stop sits "
+                    + inside.ToString("0.##", CultureInfo.InvariantCulture) + "% above the fill, inside liquidation.";
+                _logger.LogWarning("UnexplainedPump {Symbol} {Note}", decision.Symbol, marginNote);
+            }
+        }
+
         try
         {
             var info = await connector.GetSymbolInformationAsync(decision.Symbol, cancellationToken);
@@ -619,6 +700,11 @@ public sealed class UnexplainedPumpWorker : BackgroundService
                 decision.Symbol,
                 stops.StopError);
         }
+        else if (marginNote is not null)
+        {
+            check.Reason = decision.Reason + " " + marginNote;
+        }
+
         check.Entry = fillPrice;
         check.Quantity = fill.FilledQuantity;
         check.Stop = stopPrice;
@@ -648,7 +734,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             RestingStop = stops.HasWorkingStop ? stopPrice : 0m,
             StopExposed = !stops.HasWorkingStop,
             FollowsWick = followsWick,
-            LossReentry = lossReentry
+            LossReentry = lossReentry,
+            MarginAdded = marginAdded,
+            MarginAddedAt = marginAdded > 0m ? DateTimeOffset.UtcNow : null
         });
         _logger.LogInformation(
             "UnexplainedPump {Symbol} short filled at {Entry}. Stop is {Stop}.",
@@ -714,6 +802,15 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         {
             ticket.BestMark = position.MarkPrice;
             ticket.BestMarkAt = now;
+        }
+
+        try
+        {
+            await HoldLiquidationAsync(connector, account, ticket, position, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "UnexplainedPump {Symbol} liquidation check failed. It runs again on the next check.", ticket.Symbol);
         }
 
         if (UnexplainedPumpShort.PromoteClosedLow(
@@ -824,6 +921,63 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             "UnexplainedPump {Symbol} short closed. {Reason}",
             ticket.Symbol,
             ticket.CloseReason);
+    }
+
+    /// <summary>
+    /// Keeps the exchange liquidation above the working stop. Funding and a bracket change move it while the short is open,
+    /// so the gap is read from Binance on every check and margin is added when it is too small.
+    /// A snapshot older than the last top-up is skipped so the same gap is not paid twice.
+    /// </summary>
+    private async Task HoldLiquidationAsync(
+        IExchangeConnector connector,
+        LiveAccountSnapshot account,
+        PumpTicket ticket,
+        LiveOpenPosition position,
+        CancellationToken cancellationToken)
+    {
+        if (position.LiquidationPrice <= 0m || !account.FuturesBookFresh)
+        {
+            return;
+        }
+
+        if (ticket.MarginAddedAt is { } added && (account.UpdatedAt is not { } read || read <= added + MarginSettle))
+        {
+            return;
+        }
+
+        var stop = ticket.RestingStop > 0m ? ticket.RestingStop : ticket.DisasterStop;
+        var buffer = NewsRiskBook.MinimumLiquidationSafetyBufferPercent;
+        if (UnexplainedPumpShort.MarginToHoldStop(position.LiquidationPrice, stop, position.Quantity, 0m, buffer) <= 0m)
+        {
+            return;
+        }
+
+        var bracket = await connector.GetMaintenanceBracketAsync(ticket.Symbol, position.Quantity * position.MarkPrice, cancellationToken);
+        var amount = UnexplainedPumpShort.MarginToHoldStop(
+            position.LiquidationPrice,
+            stop,
+            position.Quantity,
+            bracket?.Rate ?? RiskEngine.DefaultMaintenanceMarginRate,
+            buffer);
+        if (await connector.AddIsolatedMarginAsync(ticket.Symbol, amount, cancellationToken))
+        {
+            ticket.MarginAddedAt = DateTimeOffset.UtcNow;
+            ticket.MarginAdded += amount;
+            _logger.LogInformation(
+                "UnexplainedPump {Symbol} liquidation {Liquidation} was too close to the stop {Stop}. Added {Amount} USDT margin.",
+                ticket.Symbol,
+                position.LiquidationPrice,
+                stop,
+                amount);
+            return;
+        }
+
+        _logger.LogWarning(
+            "UnexplainedPump {Symbol} liquidation {Liquidation} is too close to the stop {Stop} and {Amount} USDT margin was not accepted. It is tried again on the next check.",
+            ticket.Symbol,
+            position.LiquidationPrice,
+            stop,
+            amount);
     }
 
     /// <summary>
@@ -1037,18 +1191,41 @@ public sealed class UnexplainedPumpWorker : BackgroundService
     {
         if (!File.Exists(path))
         {
-            return new PumpBook();
+            return File.Exists(path + ".bak") ? await ReadBookAsync(path + ".bak", cancellationToken) : new PumpBook();
         }
 
+        try
+        {
+            return await ReadBookAsync(path, cancellationToken);
+        }
+        catch (JsonException) when (File.Exists(path + ".bak"))
+        {
+            // An empty book would forget open shorts, so a damaged file falls back to the previous save or fails the cycle.
+            return await ReadBookAsync(path + ".bak", cancellationToken);
+        }
+    }
+
+    private static async Task<PumpBook> ReadBookAsync(string path, CancellationToken cancellationToken)
+    {
         var book = JsonSerializer.Deserialize<PumpBook>(await File.ReadAllTextAsync(path, cancellationToken)) ?? new PumpBook();
         book.Asks ??= [];
         return book;
     }
 
+    /// <summary>Written to a temp file and swapped in, so a crash mid-write leaves the last good state and a .bak copy.</summary>
     private static async Task SaveAsync(string path, PumpBook book, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(book, Json), cancellationToken);
+        var temp = path + ".tmp";
+        await File.WriteAllTextAsync(temp, JsonSerializer.Serialize(book, Json), CancellationToken.None);
+        if (File.Exists(path))
+        {
+            File.Replace(temp, path, path + ".bak", ignoreMetadataErrors: true);
+        }
+        else
+        {
+            File.Move(temp, path);
+        }
     }
 
     private static string StatePath(string root) =>
@@ -1123,6 +1300,11 @@ public sealed class UnexplainedPumpWorker : BackgroundService
 
         /// <summary>This short followed a loss in the same pump, before the rise cooled.</summary>
         public bool LossReentry { get; set; }
+
+        /// <summary>USDT added to the Isolated position after the fill to keep liquidation above the stop.</summary>
+        public decimal MarginAdded { get; set; }
+
+        public DateTimeOffset? MarginAddedAt { get; set; }
     }
 
     private async Task RememberPnlAsync(IExchangeConnector connector, PumpBook book, DateTimeOffset now, CancellationToken cancellationToken)

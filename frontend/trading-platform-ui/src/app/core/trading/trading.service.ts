@@ -32,7 +32,11 @@ import {
   uniqueClosedTrips,
   PerformanceDto,
   ScalpingResearchSummaryDto,
+  NewsActivityItem,
   NewsDeskDto,
+  NewsOrderItem,
+  NewsStatsDto,
+  UnexplainedPumpDesk,
   ScalpingCoverageDto,
   ScalpingResearchRunDto,
   PriceActionResearchSummaryDto,
@@ -609,6 +613,22 @@ export class TradingService {
 
   newsDesk(): Promise<NewsDeskDto> {
     return firstValueFrom(this.http.get<NewsDeskDto>(`${environment.apiBaseUrl}/trading/research/news`));
+  }
+
+  newsOrders(): Promise<NewsOrderItem[]> {
+    return firstValueFrom(this.http.get<NewsOrderItem[]>(`${environment.apiBaseUrl}/trading/research/news/orders`));
+  }
+
+  newsStats(days: number): Promise<NewsStatsDto> {
+    return firstValueFrom(this.http.get<NewsStatsDto>(`${environment.apiBaseUrl}/trading/research/news/stats`, { params: { days } }));
+  }
+
+  newsActivity(take: number): Promise<NewsActivityItem[]> {
+    return firstValueFrom(this.http.get<NewsActivityItem[]>(`${environment.apiBaseUrl}/trading/research/news/activity`, { params: { take } }));
+  }
+
+  pumpShorts(): Promise<UnexplainedPumpDesk> {
+    return firstValueFrom(this.http.get<UnexplainedPumpDesk>(`${environment.apiBaseUrl}/trading/research/pump-shorts`));
   }
 
   startNewsTrading(): Promise<unknown> {

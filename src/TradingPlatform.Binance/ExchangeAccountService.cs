@@ -416,7 +416,8 @@ public sealed class ExchangeAccountService : IExchangeAccountService
             ParseDecimal(row, "unRealizedProfit"),
             "Futures",
             ParseDecimal(row, "leverage"),
-            wallet > 0m ? wallet : ParseDecimal(row, "isolatedMargin")));
+            wallet > 0m ? wallet : ParseDecimal(row, "isolatedMargin"),
+            ParseDecimal(row, "liquidationPrice")));
     }
 
     private async Task<bool> HasClosedSnapshotAsync(
@@ -724,6 +725,11 @@ public sealed class ExchangeAccountService : IExchangeAccountService
                 }
 
                 await UpsertClosedTradeAsync(owner, trip, funding, cancellationToken);
+            }
+
+            foreach (var fill in fills)
+            {
+                await RepairShellCloseAsync(symbol, fill, cancellationToken);
             }
         }
 
@@ -1051,6 +1057,60 @@ public sealed class ExchangeAccountService : IExchangeAccountService
         }
 
         return new TripOwner(bot, bot.StrategyVersion.StrategyId, bot.StrategyVersionId);
+    }
+
+    /// <summary>
+    /// The reconciler retires a local row when the exchange is already flat, before this history pass
+    /// has the fill. That row keeps a zero gross and no exit price. A closing fill prices it.
+    /// A trip that already wrote the exit is left alone.
+    /// </summary>
+    private async Task RepairShellCloseAsync(
+        string symbol,
+        UserTradeFill fill,
+        CancellationToken cancellationToken)
+    {
+        if (fill.RealizedPnl == 0m || fill.Quantity <= 0m || fill.Price <= 0m)
+        {
+            return;
+        }
+
+        var nearby = await _trading.FindClosedTradesAroundAsync(symbol, fill.Time, fill.Time, cancellationToken);
+        var scale = Math.Max(0.00000001m, fill.Quantity * 0.0001m);
+        var shell = nearby
+            .Where(item =>
+                item.ExitPrice is null
+                && item.Quantity > 0m
+                && Math.Abs(item.Quantity - fill.Quantity) <= scale
+                && item.OpenedAt <= fill.Time
+                && item.ClosedAt is { } closed
+                && (closed - fill.Time).Duration() <= TimeSpan.FromMinutes(15))
+            .OrderBy(item => (item.ClosedAt!.Value - fill.Time).Duration())
+            .FirstOrDefault();
+        if (shell is null)
+        {
+            return;
+        }
+
+        shell.ExitPrice = fill.Price;
+        shell.PnL = fill.RealizedPnl;
+        shell.PnLPercent = BinanceClosedFill.PnLPercent(shell.EntryPrice, shell.Quantity, fill.RealizedPnl);
+        var exitOrder = await _trading.GetOrderByClientOrderIdAsync(
+            BinanceClosedFill.TradeKey(fill.TradeId),
+            cancellationToken);
+        if (exitOrder is not null)
+        {
+            shell.ExitOrderId ??= exitOrder.Id;
+        }
+
+        var closeFee = FeeBook.FromReport(fill.Fee, fill.FeeAsset);
+        if (shell.FeeStatus == FeeKnowledge.Uncertain
+            && shell.Fees > 0m
+            && closeFee is { Status: FeeKnowledge.Known, Amount: { } closeAmount, Asset: { } asset })
+        {
+            closeFee = FeeBook.Known(shell.Fees + closeAmount, asset);
+        }
+
+        TradeFee.Apply(shell, closeFee, replace: true);
     }
 
     private async Task UpsertClosedTradeAsync(

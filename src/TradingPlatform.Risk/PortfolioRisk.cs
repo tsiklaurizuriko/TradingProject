@@ -73,6 +73,7 @@ public static class PortfolioRisk
     /// long  LP = (Q·EP·(1 − 1/L) − cum) / (Q·(1 − MMR)),
     /// short LP = (Q·EP·(1 + 1/L) + cum) / (Q·(1 + MMR)).
     /// MMR and cum come from the leverage bracket that holds the notional. With MMR = 0 this is the bankruptcy price.
+    /// <paramref name="extraMargin"/> is USDT added to the Isolated position on top of the initial margin.
     /// </summary>
     public static decimal IsolatedLiquidationPrice(
         decimal entryPrice,
@@ -80,7 +81,8 @@ public static class PortfolioRisk
         decimal leverage,
         bool isShort,
         decimal maintenanceMarginRate,
-        decimal maintenanceAmount)
+        decimal maintenanceAmount,
+        decimal extraMargin = 0m)
     {
         if (entryPrice <= 0m || quantity <= 0m)
         {
@@ -89,9 +91,10 @@ public static class PortfolioRisk
 
         var lev = Math.Max(1m, leverage);
         var mmr = Math.Clamp(maintenanceMarginRate, 0m, 0.5m);
+        var extra = Math.Max(0m, extraMargin);
         var price = isShort
-            ? (quantity * entryPrice * (1m + 1m / lev) + maintenanceAmount) / (quantity * (1m + mmr))
-            : (quantity * entryPrice * (1m - 1m / lev) - maintenanceAmount) / (quantity * (1m - mmr));
+            ? (quantity * entryPrice * (1m + 1m / lev) + extra + maintenanceAmount) / (quantity * (1m + mmr))
+            : (quantity * entryPrice * (1m - 1m / lev) - extra - maintenanceAmount) / (quantity * (1m - mmr));
         return Math.Max(0m, price);
     }
 

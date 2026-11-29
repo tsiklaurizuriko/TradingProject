@@ -45,6 +45,12 @@ public sealed record RiskSizingHints
     /// <summary>Bracket maintenance amount ("cum") in USDT.</summary>
     public decimal MaintenanceAmount { get; init; }
 
+    /// <summary>
+    /// USDT added to the Isolated position right after the fill. It moves liquidation away without changing
+    /// leverage or size, and is counted in the margin taken from the balance.
+    /// </summary>
+    public decimal ExtraIsolatedMarginUsdt { get; init; }
+
     /// <summary>When true, quantity includes fees, slippage, and <see cref="FundingLossPerUnit"/> in the loss budget.</summary>
     public bool CostAware { get; init; }
 
@@ -258,7 +264,8 @@ public sealed class RiskEngine : IRiskEngine
 
         var notional = quantity * price;
         var actualRisk = notional * (profile.StopLossPercent / 100m);
-        var margin = PortfolioRisk.IsolatedMargin(notional, leverage);
+        var extraMargin = sizing is { ExtraIsolatedMarginUsdt: > 0m } ? sizing.ExtraIsolatedMarginUsdt : 0m;
+        var margin = PortfolioRisk.IsolatedMargin(notional, leverage) + extraMargin;
         var entryFee = notional * (feePercent / 100m);
         var exitFee = notional * (feePercent / 100m);
         var slippage = notional * (slipPercent / 100m);
@@ -293,7 +300,8 @@ public sealed class RiskEngine : IRiskEngine
             leverage,
             side == PositionSide.Short,
             mmr,
-            sizing?.MaintenanceAmount ?? 0m);
+            sizing?.MaintenanceAmount ?? 0m,
+            extraMargin);
         if (profile.StopLossPercent + buffer >= PortfolioRisk.LiquidationDistancePercent(price, liquidation))
         {
             return Denied($"Stop loss is too close to Isolated liquidation after {mmr * 100m:0.##}% maintenance margin.");

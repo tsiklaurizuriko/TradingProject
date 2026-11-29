@@ -21,6 +21,10 @@ public static class ObservationStrategies
     public const int CompressionStepHours = 4;
     public const int CompressionHoldHours = 72;
     public const double CompressionCut = 0.5;
+    public const int CompressionTrendHours = 720;
+    /// <summary>More base signals than this on one 4h close is a market-wide move; those breakouts lost money in IS and OOS.</summary>
+    public const int CompressionMaxCrowd = 8;
+    public const string CompressionCrowdNotReady = "The market-wide compression count for this close is not ready yet.";
     public const int ShockHoldHours = 24;
     public const double ShockRangeMultiple = 5;
     public const double ShockVolumeMultiple = 3;
@@ -82,8 +86,86 @@ public static class ObservationStrategies
         return Detail(SignalType.Hold, $"Holding until the {hold}-hour time exit. The exchange stop and take are rails only.", bar);
     }
 
-    /// <summary>Research F.compression-breakout.c0.5.hold72.step4.</summary>
-    public static StrategySignalDetail CompressionBreakout(IReadOnlyList<MarketCandle> candles, int i)
+    /// <summary>The unfiltered base signal (compression + 7-day box break). The crowding count is the number of coins where this fires.</summary>
+    public static SignalType CompressionBase(IReadOnlyList<MarketCandle> candles, int i) =>
+        i >= 1 && i < candles.Count ? CompressionBaseDetail(candles, i).Signal : SignalType.NoAction;
+
+    /// <summary>
+    /// compression-study P1: the base signal, only in the direction of the coin's 30-day return, and only when at most
+    /// <see cref="CompressionMaxCrowd"/> coins fire the base signal on the same close. Without <paramref name="crowd"/> the
+    /// crowding check is skipped (single-coin preview and backtest); <paramref name="requireCrowd"/> makes it mandatory.
+    /// </summary>
+    public static StrategySignalDetail CompressionBreakout(
+        IReadOnlyList<MarketCandle> candles,
+        int i,
+        CompressionCrowd? crowd = null,
+        bool requireCrowd = false)
+    {
+        var quote = CompressionBaseDetail(candles, i);
+        if (quote.Signal is not (SignalType.Buy or SignalType.Sell))
+        {
+            return quote;
+        }
+
+        var bar = candles[i];
+        var snapshot = new Dictionary<string, decimal?>(quote.Snapshot ?? new Dictionary<string, decimal?>());
+        var anchor = candles[i - CompressionTrendHours].Close;
+        var trend = anchor > 0m ? bar.Close / anchor - 1m : 0m;
+        snapshot["return30d"] = trend;
+        var buy = quote.Signal == SignalType.Buy;
+        if (buy ? trend <= 0m : trend >= 0m)
+        {
+            return Detail(SignalType.NoAction,
+                $"Breakout {(buy ? "up" : "down")} against the 30-day trend ({(trend * 100m).ToString("0.0", CultureInfo.InvariantCulture)}%). Counter-trend breakouts lost money.",
+                bar, snapshot: snapshot);
+        }
+
+        var at = bar.CloseTime.AddMilliseconds(1);
+        string crowdNote;
+        if (crowd is not null && crowd.At == at)
+        {
+            snapshot["crowd"] = crowd.Fired;
+            if (crowd.Fired > CompressionMaxCrowd)
+            {
+                return Detail(SignalType.NoAction,
+                    $"{crowd.Fired} of {crowd.Coins} coins broke out on this close. A crowded, market-wide breakout lost money; needs ≤ {CompressionMaxCrowd}.",
+                    bar, snapshot: snapshot);
+            }
+
+            crowdNote = $" {crowd.Fired} of {crowd.Coins} coins fired on this close.";
+        }
+        else if (requireCrowd)
+        {
+            return Detail(SignalType.NoAction, CompressionCrowdNotReady, bar, snapshot: snapshot);
+        }
+        else
+        {
+            crowdNote = " Crowding is checked by the live bot only.";
+        }
+
+        var slow = Vol(candles, i - 1, VolWindow);
+        return Entry(quote.Signal, bar, slow, CompressionHoldHours, quote.Reason + crowdNote, snapshot);
+    }
+
+    /// <summary>Live decision on the last closed 1h bar. Entries need the crowding count stamped for this exact close.</summary>
+    public static StrategySignalDetail CompressionDecision(
+        IReadOnlyList<MarketCandle> candles,
+        bool hasPosition,
+        DateTimeOffset? openedAt,
+        CompressionCrowd? crowd)
+    {
+        if (candles.Count < 2)
+        {
+            return new StrategySignalDetail(SignalType.NoAction, "Not enough closed candles.");
+        }
+
+        return hasPosition
+            ? HoldOrExit(StrategyTemplateKeys.ObsCompressionBreakout, candles[^1], openedAt)
+            : CompressionBreakout(candles, candles.Count - 1, crowd, requireCrowd: true);
+    }
+
+    /// <summary>Research F.compression-breakout.c0.5.hold72.step4 (the base rule, before the P1 filters).</summary>
+    private static StrategySignalDetail CompressionBaseDetail(IReadOnlyList<MarketCandle> candles, int i)
     {
         var bar = candles[i];
         if (!IsDecisionHour(bar, CompressionStepHours))
@@ -123,9 +205,9 @@ public static class ObservationStrategies
             return Detail(SignalType.NoAction, "Compressed, but the close is inside the prior 7-day range.", bar, snapshot: snapshot);
         }
 
-        return Entry(side, bar, slow, CompressionHoldHours,
-            $"Compression breakout: 24h vol {ratio.ToString("0.00", CultureInfo.InvariantCulture)}× 30-day vol and the close broke the prior 7-day {(side == SignalType.Buy ? "high" : "low")}. Time exit 72h.",
-            snapshot);
+        return Detail(side,
+            $"Compression breakout: 24h vol {ratio.ToString("0.00", CultureInfo.InvariantCulture)}× 30-day vol and the close broke the prior 7-day {(side == SignalType.Buy ? "high" : "low")} with the 30-day trend. Time exit 72h.",
+            bar, snapshot: snapshot);
     }
 
     /// <summary>Research E.fade.hold24.k5.step1.</summary>
@@ -473,6 +555,9 @@ public static class ObservationStrategies
         IReadOnlyDictionary<string, decimal?>? snapshot = null) =>
         new(signal, reason, bar.CloseTime, stop, take, snapshot, Status: StrategyValidationStatuses.Researching);
 }
+
+/// <summary>Number of universe coins (<paramref name="Fired"/> of <paramref name="Coins"/>) where the base compression signal fired on the close <paramref name="At"/>.</summary>
+public sealed record CompressionCrowd(DateTimeOffset At, int Coins, int Fired);
 
 /// <summary>Ranking for the decision close <paramref name="At"/> built from ratio prints stamped <paramref name="DataAt"/> (≤ At).</summary>
 public sealed record TopTraderRanking(DateTimeOffset At, DateTimeOffset DataAt, int Coins, IReadOnlySet<string> Longs, IReadOnlySet<string> Shorts);

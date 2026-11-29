@@ -569,7 +569,7 @@ public sealed class NewsLiveWorker : BackgroundService
                         TradingMode.Live,
                         trading.EntriesEnabled,
                         trading.KillSwitchEnabled,
-                        reconciliation.IsFresh(now, TimeSpan.FromSeconds(Math.Max(1, trading.ReconciliationMaxAgeSeconds))),
+                        reconciliation.IsFresh(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(Math.Max(1, trading.ReconciliationMaxAgeSeconds))),
                         reconciliation.BlockReason is not null,
                         true,
                         true,
@@ -1134,14 +1134,36 @@ public sealed class NewsLiveWorker : BackgroundService
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
+        var accountFresh = account.HasKeys && account.FuturesBookFresh && account.UpdatedAt is { } updated && now - updated <= TimeSpan.FromMinutes(2);
+        if (accountFresh)
+        {
+            foreach (var row in await database.ListOpenExecutionsAsync(cancellationToken))
+            {
+                var held = account.OpenPositions.Any(item => string.Equals(item.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase) && item.Quantity > 0m);
+                var seenSinceFill = account.UpdatedAt > row.OrderFilledAtUtc!.Value.AddMinutes(1);
+                if (!held && seenSinceFill)
+                {
+                    row.ClosedAtUtc = now;
+                    row.ExitReason = "flat";
+                    row.HoldingSeconds = row.OrderFilledAtUtc is { } filled ? (long)(now - filled).TotalSeconds : null;
+                }
+            }
+
+            await database.SaveAsync(cancellationToken);
+        }
+
         foreach (var row in await database.ListHorizonExitsAsync(now, cancellationToken))
         {
             var position = account.OpenPositions.FirstOrDefault(item => string.Equals(item.Symbol, row.Symbol, StringComparison.OrdinalIgnoreCase));
             if (position is null || position.Quantity <= 0m)
             {
-                row.ClosedAtUtc = now;
-                row.ExitReason = "flat";
-                row.HoldingSeconds = row.OrderFilledAtUtc is { } filled ? (long)(now - filled).TotalSeconds : null;
+                if (accountFresh)
+                {
+                    row.ClosedAtUtc = now;
+                    row.ExitReason = "flat";
+                    row.HoldingSeconds = row.OrderFilledAtUtc is { } filled ? (long)(now - filled).TotalSeconds : null;
+                }
+
                 continue;
             }
 
@@ -1170,6 +1192,36 @@ public sealed class NewsLiveWorker : BackgroundService
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, "News horizon close failed for {Symbol}", row.Symbol);
+            }
+        }
+
+        await database.SaveAsync(cancellationToken);
+        await SettleClosedAsync(database, connector, now, cancellationToken);
+    }
+
+    private async Task SettleClosedAsync(NewsDatabase database, IExchangeConnector connector, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        foreach (var row in await database.ListUnsettledExecutionsAsync(now.AddDays(-7), cancellationToken))
+        {
+            try
+            {
+                var fills = await connector.RecentFillPnlAsync(row.Symbol, cancellationToken);
+                if (fills is null || !NewsRealizedPnl.TryClose(fills, row.OrderFilledAtUtc!.Value, row.Quantity, row.Side, out var close))
+                {
+                    continue;
+                }
+
+                row.RealizedPnL = close.Realized - row.Fees;
+                row.ClosedAtUtc = close.ClosedAt;
+                row.HoldingSeconds = (long)(close.ClosedAt - row.OrderFilledAtUtc!.Value).TotalSeconds;
+                if (row.ExitReason == "flat")
+                {
+                    row.ExitReason = NewsRealizedPnl.ExitReason(close.AveragePrice, row.StopLossPrice, row.TakeProfitPrice);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogDebug(ex, "News close result was unavailable for {Symbol}", row.Symbol);
             }
         }
 

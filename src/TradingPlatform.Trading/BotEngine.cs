@@ -45,6 +45,7 @@ public sealed class BotEngine : IBotEngine
     private readonly IExchangeAccountService? _accounts;
     private readonly BotCycleState _state;
     private readonly TopTraderRankBook _topTraderRanks;
+    private readonly CompressionCrowdBook _compressionCrowds;
     private readonly Dictionary<string, Symbol?> _cycleSymbols = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _cycleUnpriced = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _publishedSymbols = new(StringComparer.OrdinalIgnoreCase);
@@ -73,10 +74,12 @@ public sealed class BotEngine : IBotEngine
         IExchangeAccountService? accounts = null,
         ReconciliationState? reconciliation = null,
         BotCycleState? cycleState = null,
-        TopTraderRankBook? topTraderRanks = null)
+        TopTraderRankBook? topTraderRanks = null,
+        CompressionCrowdBook? compressionCrowds = null)
     {
         _state = cycleState ?? new BotCycleState();
         _topTraderRanks = topTraderRanks ?? new TopTraderRankBook();
+        _compressionCrowds = compressionCrowds ?? new CompressionCrowdBook();
         _store = store;
         _market = market;
         _cache = cache;
@@ -1299,6 +1302,7 @@ public sealed class BotEngine : IBotEngine
 
     private int? SpecialKlineLimit(Bot bot) =>
         TemplateKey(bot) is StrategyTemplateKeys.TsMomentum285 or StrategyTemplateKeys.BtcDailyMax10 ? 500
+        : StrategyTemplateKeys.LocksStrategyStop(TemplateKey(bot)) ? 500
         : StrategyTemplateKeys.CanonicalId(TemplateKey(bot)) == StrategyTemplateKeys.ImpulseCatch ? RefactoredStrategyEvaluator.Pump.HistoryBars
         : StrategyTemplateKeys.IsObservation(TemplateKey(bot)) ? ObservationStrategies.HistoryBars
         : StrategyTemplateKeys.CanonicalId(TemplateKey(bot)) == StrategyTemplateKeys.MomentumRelativeStrengthNew ? 1500
@@ -1729,6 +1733,32 @@ public sealed class BotEngine : IBotEngine
             describedStop = quote.SuggestedStop;
             describedTake = quote.SuggestedTakeProfit;
         }
+        else if (StrategyTemplateKeys.IsCompressionBreakout(definition.Template))
+        {
+            if (bot.Timeframe != Timeframe.OneHour)
+            {
+                bot.LastError = "Compression breakout runs on the 1h clock.";
+                return;
+            }
+
+            _compressionCrowds.Want(_clock.UtcNow);
+            var quote = ObservationStrategies.CompressionDecision(candles, position is not null, position?.OpenedAt, _compressionCrowds.Latest);
+            if (quote.Signal is SignalType.NoAction)
+            {
+                if (quote.Reason != ObservationStrategies.CompressionCrowdNotReady)
+                {
+                    RememberFlatCandle(bot, candles);
+                }
+
+                bot.LastError = quote.Reason;
+                return;
+            }
+
+            signalType = quote.Signal;
+            reason = quote.Reason;
+            describedStop = quote.SuggestedStop;
+            describedTake = quote.SuggestedTakeProfit;
+        }
         else
         {
             var templateKey = TemplateKey(bot);
@@ -1789,6 +1819,12 @@ public sealed class BotEngine : IBotEngine
             if (position is null)
             {
                 RememberFlatCandle(bot, candles);
+            }
+            else if (signalType == SignalType.Hold
+                && describedStop is > 0m
+                && StrategyTemplateKeys.LocksStrategyStop(definition.Template))
+            {
+                await RatchetOpenProtectionAsync(bot, running, book, position, lastPrice, symbol, cancellationToken, describedStop);
             }
 
             if (bot.LastError is null || !bot.LastError.Contains("protection is incomplete", StringComparison.Ordinal))
@@ -2125,6 +2161,30 @@ public sealed class BotEngine : IBotEngine
         {
             bot.LastError = "Observation strategy did not lock a stop and a take profit.";
             return;
+        }
+        else if (StrategyTemplateKeys.LocksStrategyStop(definition.Template))
+        {
+            if (describedStop is not decimal strategyStop || lastPrice <= 0m)
+            {
+                bot.LastError = "The strategy did not provide its ATR stop.";
+                return;
+            }
+
+            var stopPct = Math.Abs(lastPrice - strategyStop) / lastPrice * 100m;
+            var longSide = signalType == SignalType.Buy;
+            if (stopPct <= 0m || (longSide ? strategyStop >= lastPrice : strategyStop <= lastPrice))
+            {
+                bot.LastError = "The strategy stop is on the wrong side of price.";
+                return;
+            }
+
+            if (stopPct > profile.StopLossPercent)
+            {
+                bot.LastError = $"The strategy stop is {stopPct:0.##}% away, wider than the {profile.StopLossPercent:0.##}% ceiling.";
+                return;
+            }
+
+            profile = FlatRangeRisk(profile, stopPct, profile.TakeProfitPercent);
         }
         else if (StrategyTemplateKeys.IsProductionNew(definition.Template))
         {
@@ -3086,7 +3146,10 @@ public sealed class BotEngine : IBotEngine
             tpPrice = ProtectiveRatchet.OpeningTake(TemplateKey(bot), overlaySide, entry, slPrice, tpPrice, lastPrice, tick);
             if (!ProtectiveRatchet.RestoresBookTake(TemplateKey(bot)))
             {
-                var keptTake = ProtectiveRatchet.KeepFurtherTake(overlaySide, lastPrice, tpPrice, position.TakeProfitPrice, tick);
+                var storedTake = overlaySide == PositionSide.Short
+                    ? Math.Max(position.TakeProfitPrice, LiveProtectivePrices.RoundToTick(entry * LiveProtectivePrices.ShortTakeFloor, tick, down: true))
+                    : position.TakeProfitPrice;
+                var keptTake = ProtectiveRatchet.KeepFurtherTake(overlaySide, lastPrice, tpPrice, storedTake, tick);
                 if (keptTake > 0m)
                 {
                     tpPrice = keptTake;
@@ -3589,7 +3652,8 @@ public sealed class BotEngine : IBotEngine
         Position position,
         decimal mark,
         Symbol? market,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        decimal? strategyStop = null)
     {
         if (position.Quantity <= 0m || position.AverageEntryPrice <= 0m || mark <= 0m)
         {
@@ -3680,6 +3744,21 @@ public sealed class BotEngine : IBotEngine
             take,
             mark,
             tick);
+        if (strategyStop is decimal suggested
+            && ProtectiveRatchet.TryTrailStrategyStop(
+                TemplateKey(bot),
+                position.Side,
+                position.AverageEntryPrice,
+                decision is { StopMoved: true } policyMove ? policyMove.StopLoss : stop,
+                suggested,
+                mark,
+                tick) is decimal trailed)
+        {
+            decision = decision is { } moved
+                ? moved with { StopLoss = trailed, StopMoved = true }
+                : new ProtectiveRatchetDecision(trailed, take, StopMoved: true, TakeMoved: false);
+        }
+
         if (restoreTake)
         {
             decision = decision is { } moved

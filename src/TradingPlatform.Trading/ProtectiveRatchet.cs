@@ -75,6 +75,35 @@ public static class ProtectiveRatchet
         return new ProtectiveRatchetDecision(stop, take, stopMoved, takeMoved);
     }
 
+    /// <summary>
+    /// Moves the stop to the strategy's own trail (the Hold <c>SuggestedStop</c>) for templates whose
+    /// stop is the strategy's, matching the backtest. Tighten only, and never onto the wrong side of the mark.
+    /// </summary>
+    public static decimal? TryTrailStrategyStop(
+        string? templateKey,
+        PositionSide side,
+        decimal entry,
+        decimal currentStop,
+        decimal strategyStop,
+        decimal mark,
+        decimal tickSize)
+    {
+        if (!StrategyTemplateKeys.LocksStrategyStop(templateKey)
+            || entry <= 0m || mark <= 0m || currentStop <= 0m || strategyStop <= 0m)
+        {
+            return null;
+        }
+
+        var shortSide = side == PositionSide.Short;
+        var candidate = LiveProtectivePrices.RoundToTick(strategyStop, tickSize, down: !shortSide);
+        var tighter = shortSide ? candidate < currentStop : candidate > currentStop;
+        return tighter
+            && SafeStop(side, mark, candidate, Clearance(entry, tickSize))
+            && Math.Abs(candidate - currentStop) >= entry * MinimumStep
+                ? candidate
+                : null;
+    }
+
     public static bool RestoresBookTake(string? templateKey) =>
         StrategyTemplateKeys.Normalize(templateKey) is
             StrategyTemplateKeys.ImpulseCatch or

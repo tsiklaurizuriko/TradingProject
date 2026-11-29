@@ -7,6 +7,11 @@ namespace TradingPlatform.News;
 
 public static class NewsTradeDecisionEngine
 {
+    private static readonly HashSet<string> Stablecoins = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "USDE", "PYUSD", "USD1", "RLUSD", "EURI", "USDS"
+    };
+
     public static NewsMarketDecision Decide(
         NewsEvent item,
         NewsAssetContext asset,
@@ -82,6 +87,11 @@ public static class NewsTradeDecisionEngine
             return Stop(item, symbol, NewsRejection.UnknownAsset, "No Binance USD-M coin could be identified.");
         }
 
+        if (Stablecoins.Contains(NewsAssetCatalog.BaseFromSymbol(link.Symbol)))
+        {
+            return Stop(item, symbol, NewsRejection.Stablecoin, "A stablecoin tracks the dollar and is not traded on news.");
+        }
+
         if (string.Equals(link.Role, "MARKET_WIDE", StringComparison.OrdinalIgnoreCase))
         {
             return Stop(item, symbol, NewsRejection.NoClearDirection, "A market-wide effect is recorded and does not open an order by itself.");
@@ -123,7 +133,7 @@ public static class NewsTradeDecisionEngine
 
         if (!item.ShouldConsiderTrading)
         {
-            return Stop(item, symbol, NewsRejection.NoClearDirection, "The analysis says this event should not be traded.");
+            return Stop(item, symbol, NewsRejection.AiDeclined, "The analysis says this event should not be traded.");
         }
 
         if (item.AlreadyPricedIn >= options.Ai.MaxAlreadyPricedIn)

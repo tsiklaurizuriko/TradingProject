@@ -61,4 +61,28 @@ public sealed class BinanceClosedFillTests
         trips[0].Quantity.Should().Be(215m);
         trips[0].RealizedPnl.Should().Be(-0.05805m);
     }
+
+    [Fact]
+    public void A_close_from_before_the_window_does_not_swallow_the_next_short()
+    {
+        var priorClose = DateTimeOffset.Parse("2026-11-19T00:08:16Z");
+        var opened = DateTimeOffset.Parse("2026-11-21T00:00:25Z");
+        var closed = DateTimeOffset.Parse("2026-11-23T13:59:30Z");
+        var fills = new BinanceClosedFill.Fill[]
+        {
+            new(OrderSide.Buy, 62730.10m, 0.001m, 0.032m, priorClose, "1", 2.5965m, "USDT"),
+            new(OrderSide.Sell, 58904.10m, 0.001m, 0.02945205m, opened, "2", 0m, "USDT"),
+            new(OrderSide.Buy, 63655.10m, 0.001m, 0.03182755m, closed, "3", -4.751m, "USDT"),
+        };
+
+        var trips = BinanceClosedFill.RoundTrips("BTCUSDT", fills);
+        trips.Should().ContainSingle();
+        trips[0].EntrySide.Should().Be(OrderSide.Sell);
+        trips[0].EntryPrice.Should().Be(58904.10m);
+        trips[0].ExitPrice.Should().Be(63655.10m);
+        trips[0].Quantity.Should().Be(0.001m);
+        trips[0].RealizedPnl.Should().Be(-4.751m);
+        trips[0].OpenedAt.Should().Be(opened);
+        trips[0].ClosedAt.Should().Be(closed);
+    }
 }

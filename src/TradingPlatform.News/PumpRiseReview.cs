@@ -197,6 +197,57 @@ public static class PumpRiseReview
 
 public readonly record struct PumpClosePnl(decimal Realized, DateTimeOffset ClosedAt);
 
+public readonly record struct NewsClosePnl(decimal Realized, DateTimeOffset ClosedAt, decimal AveragePrice);
+
+public static class NewsRealizedPnl
+{
+    /// <summary>Realized PnL of the fills on the closing side after the entry, until they cover the entry quantity.</summary>
+    public static bool TryClose(IReadOnlyList<ExchangeFillPnl> fills, DateTimeOffset from, decimal quantity, string entrySide, out NewsClosePnl close)
+    {
+        close = default;
+        if (quantity <= 0m)
+        {
+            return false;
+        }
+
+        var closeSide = string.Equals(entrySide, "SHORT", StringComparison.OrdinalIgnoreCase) ? "BUY" : "SELL";
+        decimal covered = 0m, realized = 0m, value = 0m;
+        foreach (var fill in fills
+                     .Where(fill => fill.Time >= from && fill.RealizedPnl != 0m && fill.Side.Equals(closeSide, StringComparison.OrdinalIgnoreCase))
+                     .OrderBy(fill => fill.Time))
+        {
+            covered += fill.Quantity;
+            realized += fill.RealizedPnl;
+            value += fill.Price * fill.Quantity;
+            if (covered >= quantity * 0.99m)
+            {
+                close = new NewsClosePnl(realized, fill.Time, value / covered);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>stop, take, or manual, from the average close price against the protective prices.</summary>
+    public static string ExitReason(decimal averagePrice, decimal stop, decimal take)
+    {
+        if (stop <= 0m || take <= 0m || averagePrice <= 0m)
+        {
+            return "manual";
+        }
+
+        var toStop = Math.Abs(averagePrice - stop) / stop;
+        var toTake = Math.Abs(averagePrice - take) / take;
+        if (Math.Min(toStop, toTake) > 0.01m)
+        {
+            return "manual";
+        }
+
+        return toStop <= toTake ? "stop" : "take";
+    }
+}
+
 public static class PumpRealizedPnl
 {
     /// <summary>

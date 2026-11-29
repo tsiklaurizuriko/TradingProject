@@ -839,7 +839,7 @@ public sealed class DatabaseSeeder
         (StrategyTemplateKeys.FlatRange, "Flat Range",
             "ფლეტზე წინა 24 საათის ზედა და ქვედა ზღვარი იკეტება. ლონგი ქვედა 20%-ში, შორტი ზედა 20%-ში. სტოპი შესვლის ზღვარია, ტეიკ-პროფიტი მოპირდაპირე ზღვარი. პოზიციის ზომა ისე ითვლება, რომ სტოპმა დაგეგმილი რისკი წაიღოს. 24 საათში იხურება.", false),
         (StrategyTemplateKeys.ObsCompressionBreakout, "Compression Breakout 72h",
-            "OBSERVATION. 1h, ორივე მხარე. ყოველ 4 საათში: თუ 24-საათიანი ვოლატილობა 720-საათიანის ნახევარზე ნაკლებია და დახურვა 168 საათის მაქსიმუმს ზემოთაა — ლონგი, მინიმუმს ქვემოთ — შორტი. 72 საათში იხურება. კატასტროფული სტოპი 2.5σ (2%–15%), ტეიკი 3× სტოპი, მარჟა მაქს. 8 USDT. კვლევაში წმინდა Sharpe უარყოფითი იყო. არ არის validated.", false),
+            "OBSERVATION. 1h, ორივე მხარე. ყოველ 4 საათში: თუ 24-საათიანი ვოლატილობა 720-საათიანის ნახევარზე ნაკლებია და დახურვა 168 საათის მაქსიმუმს ზემოთაა — ლონგი, მინიმუმს ქვემოთ — შორტი. მხოლოდ მონეტის 30-დღიანი ტრენდის მხარეს და მხოლოდ მაშინ, როცა იმავე დახურვაზე ≤ 8 მონეტამ გაარღვია. 72 საათში იხურება. კატასტროფული სტოპი 2.5σ (2%–15%), ტეიკი 3× სტოპი, მარჟა მაქს. 8 USDT. OOS: +0.64%/ტრეიდი live ხარჯზე, CONSERVATIVE-ზე უარყოფითი.", false),
         (StrategyTemplateKeys.ObsShockFade, "Shock Fade 24h",
             "OBSERVATION. 1h, ორივე მხარე. სანთლის დიაპაზონი ≥ 5× საშუალოზე (168 სთ) და მოცულობა ≥ 3× — მოძრაობის საწინააღმდეგოდ შესვლა. 24 საათში იხურება. სტოპი 2.5σ (2%–7.5%), ტეიკი 3× სტოპი. 4% მოგების შემდეგ სტოპი შესვლაზე იკეტება და ფასს 8%-ით მიჰყვება; ტეიკი წინ 8%-ით გადადის, რომ ვარდნა ადრე არ მოიჭრას. შესვლა მაქს. 20 USDT მარჟა, 10x. არ არის validated.", false),
         (StrategyTemplateKeys.ObsTopTraderContrarian, "Top-Trader Contrarian 72h",
@@ -1046,6 +1046,11 @@ public sealed class DatabaseSeeder
                 strategy.RiskProfile.MaxPortfolioRiskPercent = 40m;
             }
 
+            if (StrategyTemplateKeys.LocksStrategyStop(strategy.TemplateKey))
+            {
+                strategy.RiskProfile.MaxPortfolioRiskPercent = 10m;
+            }
+
             if (StrategyTemplateKeys.IsProductionNew(strategy.TemplateKey))
             {
                 strategy.RiskProfile.MaxPortfolioRiskPercent = 1.5m;
@@ -1080,6 +1085,7 @@ public sealed class DatabaseSeeder
         [StrategyTemplateKeys.MacContrarian710] = (0.5m, 5m, 5m, 3m, 5),
         [StrategyTemplateKeys.ZigZagFade] = (0.5m, 4m, 8m, 3m, 5),
         [StrategyTemplateKeys.DonchianV2] = (0.5m, 8m, 30m, 1m, 1),
+        [StrategyTemplateKeys.DonchianBreakout] = (1m, 30m, 300m, 2m, 10),
         [StrategyTemplateKeys.BinHv45] = (0.5m, 2.5m, 2.5m, 3m, 5),
         [StrategyTemplateKeys.ClucMay72018] = (0.5m, 5m, 1m, 3m, 5),
         [StrategyTemplateKeys.CombinedBinHCluc] = (0.5m, 5m, 5m, 3m, 5),

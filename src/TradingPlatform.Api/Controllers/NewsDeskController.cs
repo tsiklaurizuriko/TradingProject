@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
+using TradingPlatform.Application.Abstractions.Exchange;
 using TradingPlatform.Domain.News;
 using TradingPlatform.Infrastructure.Persistence;
 using TradingPlatform.News;
@@ -27,10 +28,7 @@ public sealed class NewsDeskController : ControllerBase
     [HttpGet]
     public async Task<NewsTradingDeskDto> Get(CancellationToken cancellationToken)
     {
-        var root = RepoRoot(_environment.ContentRootPath);
         var desk = NewsDesk.Read(_environment.ContentRootPath, _news.Enabled);
-        var pump = UnexplainedPumpDeskStore.Read(root);
-        pump.Enabled = _news.UnexplainedPump.Enabled;
         var store = new NewsDatabase(_db);
         var session = await store.GetOrCreateSessionAsync(cancellationToken);
         var latestEvent = await store.LatestEventAsync(cancellationToken);
@@ -57,9 +55,33 @@ public sealed class NewsDeskController : ControllerBase
             session.LastStatus,
             await store.RecentFeedAsync(30, _news.Strategy, DateTimeOffset.UtcNow, cancellationToken),
             await store.RecentActivityAsync(40, cancellationToken),
-            HealthRows(_news, await store.ProviderHealthAsync(cancellationToken), DateTimeOffset.UtcNow),
-            pump);
+            HealthRows(_news, await store.ProviderHealthAsync(cancellationToken), DateTimeOffset.UtcNow));
     }
+
+    [HttpGet("orders")]
+    public async Task<IReadOnlyList<NewsOrderRow>> Orders([FromServices] ILiveAccountCache account, CancellationToken cancellationToken)
+    {
+        var rows = await new NewsDatabase(_db).OrdersAsync(200, cancellationToken);
+        var positions = account.Current.OpenPositions;
+        return rows.Select(row =>
+        {
+            if (row.FilledAt is null || row.ClosedAt is not null)
+            {
+                return row;
+            }
+
+            var position = positions.FirstOrDefault(item => string.Equals(item.Symbol, row.Coin, StringComparison.OrdinalIgnoreCase));
+            return position is null ? row : row with { UnrealizedPnl = position.UnrealizedPnL };
+        }).ToList();
+    }
+
+    [HttpGet("stats")]
+    public Task<NewsStatsRow> Stats([FromQuery] int days = 7, CancellationToken cancellationToken = default) =>
+        new NewsDatabase(_db).StatsAsync(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days, 1, 90)), cancellationToken);
+
+    [HttpGet("activity")]
+    public Task<IReadOnlyList<NewsActivityRow>> Activity([FromQuery] int take = 200, CancellationToken cancellationToken = default) =>
+        new NewsDatabase(_db).RecentActivityAsync(Math.Clamp(take, 1, 500), cancellationToken);
 
     [HttpPost("start")]
     public async Task<IActionResult> Start(CancellationToken cancellationToken)
@@ -141,7 +163,7 @@ public sealed class NewsDeskController : ControllerBase
         _ => name
     };
 
-    private static string RepoRoot(string start)
+    internal static string RepoRoot(string start)
     {
         var dir = new DirectoryInfo(start);
         while (dir is not null)
@@ -180,5 +202,4 @@ public sealed record NewsTradingDeskDto(
     string? CollectionStatus,
     IReadOnlyList<NewsFeedRow> Items,
     IReadOnlyList<NewsActivityRow> Activity,
-    IReadOnlyList<NewsProviderHealthRow> Providers,
-    UnexplainedPumpDeskFile Pump);
+    IReadOnlyList<NewsProviderHealthRow> Providers);

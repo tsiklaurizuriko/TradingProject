@@ -435,6 +435,37 @@ public sealed class RiskEngineTests
     }
 
     [Fact]
+    public void A_pump_short_on_a_five_percent_maintenance_coin_enters_at_nine_times_with_extra_margin()
+    {
+        var profile = High();
+        profile.RiskPerTradePercent = TradingPlatform.News.UnexplainedPumpShort.RiskPerTradePercent;
+        profile.StopLossPercent = TradingPlatform.News.UnexplainedPumpShort.MaxStopPercent;
+        profile.TakeProfitPercent = 80m;
+        profile.MaxLeverage = TradingPlatform.News.UnexplainedPumpShort.OrderLeverage;
+        profile.MaxPortfolioRiskPercent = 40m;
+        profile.MinimumLiquidationSafetyBufferPercent = 1m;
+        var hints = new RiskSizingHints
+        {
+            MaxMarginUsdt = 20m,
+            MaintenanceMarginRate = 0.05m,
+            StepSize = 1m,
+            MinQuantity = 1m,
+            MinNotional = 5m
+        };
+        var topUp = TradingPlatform.News.UnexplainedPumpShort.TopUpMargin(9m, 0.05m, 0m, 1m, 20m);
+
+        var withoutTopUp = RiskEngine.Plan(profile, 267m, 0.0233m, PositionSide.Short, hints);
+        var withTopUp = RiskEngine.Plan(profile, 267m, 0.0233m, PositionSide.Short, hints with { ExtraIsolatedMarginUsdt = topUp });
+
+        withoutTopUp.Allowed.Should().BeFalse("9x at 5% maintenance liquidates about 5.8% above entry");
+        withTopUp.Allowed.Should().BeTrue(withTopUp.Reason);
+        withTopUp.Leverage.Should().Be(9m);
+        withTopUp.PositionNotional.Should().BeGreaterThan(170m);
+        withTopUp.IsolatedMargin.Should().BeApproximately(20m + topUp, 0.1m);
+        PortfolioRisk.LiquidationDistancePercent(withTopUp.Price, withTopUp.LiquidationPrice).Should().BeGreaterThan(7.5m);
+    }
+
+    [Fact]
     public void Ten_times_rejects_a_stop_that_would_liquidate_first()
     {
         var profile = High();

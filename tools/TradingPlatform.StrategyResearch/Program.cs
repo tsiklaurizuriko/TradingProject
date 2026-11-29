@@ -39,6 +39,33 @@ if (args.Any(a => string.Equals(a, "--catalog-daily", StringComparison.OrdinalIg
             : null;
     return await CatalogDailyReplay.RunAsync(root, candleCacheDirEarly, ParseInt(args, "--days", 30), CancellationToken.None, strategy, symbolFilter, holdoutFrom);
 }
+if (args.Any(a => string.Equals(a, "--strategy-review", StringComparison.OrdinalIgnoreCase)))
+{
+    return await StrategyReview.RunAsync(
+        root,
+        Arg(args, "--spec") ?? Path.Combine(root, "artifacts", "strat-review", "spec.json"),
+        Arg(args, "--out") ?? Path.Combine(root, "artifacts", "strat-review", "trades.csv"),
+        ParseInt(args, "--max-parallel", Environment.ProcessorCount),
+        CancellationToken.None);
+}
+if (args.Any(a => string.Equals(a, "--pump-short-sweep", StringComparison.OrdinalIgnoreCase)))
+{
+    return await PumpShortReplay.RunSweepAsync(
+        root,
+        ParseInt(args, "--days", 730),
+        decimal.TryParse(Arg(args, "--slippage"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var sweepSlip) ? sweepSlip : 0.10m,
+        (Arg(args, "--rises") ?? "1.5").Split(',').Select(item => decimal.Parse(item, System.Globalization.CultureInfo.InvariantCulture)).ToList(),
+        decimal.TryParse(Arg(args, "--equity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var equity) ? equity : 300m,
+        CancellationToken.None);
+}
+if (args.Any(a => string.Equals(a, "--pump-short-replay", StringComparison.OrdinalIgnoreCase)))
+{
+    return await PumpShortReplay.RunAsync(
+        root,
+        ParseInt(args, "--days", 120),
+        decimal.TryParse(Arg(args, "--slippage"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var slip) ? slip : 0.10m,
+        CancellationToken.None);
+}
 if (args.Any(a => string.Equals(a, "--triple-supertrend-october-holdout", StringComparison.OrdinalIgnoreCase)))
 {
     return TripleSupertrendOctoberHoldout.Run(root);
@@ -55,6 +82,10 @@ if (args.Any(a => string.Equals(a, "--vision-download", StringComparison.Ordinal
 {
     return await TradingPlatform.StrategyResearch.AlphaDiscovery.VisionBulkDownloader.RunAsync(
         root, Arg(args, "--kinds") ?? "klines,funding", ParseInt(args, "--parallel", 48), CancellationToken.None);
+}
+if (args.Any(a => string.Equals(a, "--compression-study", StringComparison.OrdinalIgnoreCase)))
+{
+    return TradingPlatform.StrategyResearch.AlphaDiscovery.CompressionStudy.Run(root, Arg(args, "--split") ?? "IS");
 }
 if (Arg(args, "--alpha") is { } alphaStage)
 {

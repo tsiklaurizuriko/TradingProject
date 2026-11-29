@@ -177,6 +177,10 @@ public interface IExchangeConnector
     Task<MaintenanceBracket?> GetMaintenanceBracketAsync(string symbol, decimal notional, CancellationToken cancellationToken = default) =>
         Task.FromResult<MaintenanceBracket?>(null);
 
+    /// <summary>Adds USDT to an open Isolated position. False when the exchange did not accept it.</summary>
+    Task<bool> AddIsolatedMarginAsync(string symbol, decimal amount, CancellationToken cancellationToken = default) =>
+        Task.FromResult(false);
+
     /// <summary>Recent fills for one coin, including realized PnL. Null when the exchange cannot be read.</summary>
     Task<IReadOnlyList<ExchangeFillPnl>?> RecentFillPnlAsync(string symbol, CancellationToken cancellationToken = default) =>
         Task.FromResult<IReadOnlyList<ExchangeFillPnl>?>(null);
@@ -230,7 +234,8 @@ public sealed record LiveOpenPosition(
     decimal UnrealizedPnL,
     string Venue,
     decimal Leverage = 0m,
-    decimal IsolatedMargin = 0m);
+    decimal IsolatedMargin = 0m,
+    decimal LiquidationPrice = 0m);
 
 public sealed class LiveAccountSnapshot
 {

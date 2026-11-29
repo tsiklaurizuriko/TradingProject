@@ -41,9 +41,9 @@
 .dash-bots { grid-column: 1 / -1; height: 420px; }
 .dash-bots:has(.is-collapsed) { height: auto; }
 .dash-news {
-  grid-column: 1 / -1;
-  min-height: 0;
-  max-height: 640px;
+  grid-column: span 6;
+  min-height: 320px;
+  max-height: 520px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -51,8 +51,10 @@
 .dash-news .pump-tabs { margin: 0 0 10px; width: fit-content; flex-shrink: 0; }
 .dash-news .pump-detail { white-space: normal; max-width: 520px; }
 .dash-news .table-scroll { flex: 1; min-height: 0; overflow: auto; }
+.dash-news .section-head h2 { margin: 0; }
 .dash-news .news-detail {
-  max-width: 640px;
+  width: 100%;
+  max-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -135,6 +137,7 @@
 
 @media (max-width: 1199px) and (min-width: 900px) {
   .dash-kpi { grid-column: span 4; }
+  .dash-news { grid-column: span 12; }
   .dash-chart { grid-column: span 8; }
   .dash-watch { grid-column: span 4; }
 }

@@ -158,8 +158,76 @@ public sealed class UnexplainedPumpShortTests
         UnexplainedPumpShort.StopPercent(1.2818m, 1.43m, 0.50m).Should().Be(67.34m);
         UnexplainedPumpShort.OrderStopPercent(1.2818m, 1.43m, 0.50m).Should().Be(6.5m);
         UnexplainedPumpShort.OrderLeverage.Should().Be(9m);
-        UnexplainedPumpShort.MaxEntryMarginUsdt.Should().Be(20m);
         UnexplainedPumpShort.DisasterStopPrice(0.0100m).Should().Be(0.01065m);
+    }
+
+    [Theory]
+    [InlineData(310, 21.70)]
+    [InlineData(1000, 70)]
+    [InlineData(5000, 100)]
+    public void Entry_margin_is_seven_percent_of_equity_up_to_one_hundred(decimal equity, decimal margin)
+    {
+        UnexplainedPumpShort.EntryMargin(equity).Should().Be(margin);
+    }
+
+    [Fact]
+    public void A_normal_coin_needs_no_extra_margin_at_nine_times()
+    {
+        UnexplainedPumpShort.TopUpMargin(9m, 0.02m, 0m, 1m, 20m).Should().Be(0m);
+        UnexplainedPumpShort.TopUpMargin(9m, 0.02m, 0m, 1m, 100m).Should().Be(0m);
+    }
+
+    [Fact]
+    public void A_five_percent_maintenance_coin_keeps_nine_times_and_adds_margin_until_the_stop_clears_liquidation()
+    {
+        UnexplainedPumpShort.ShortLiquidationPercent(9m, 0.05m, 0m, 180m).Should().BeLessThan(7.5m);
+
+        var topUp = UnexplainedPumpShort.TopUpMargin(9m, 0.05m, 0m, 1m, 20m);
+
+        topUp.Should().Be(4.12m);
+        UnexplainedPumpShort.ShortLiquidationPercent(9m, 0.05m, 0m, 180m, topUp).Should().BeGreaterThan(7.5m);
+    }
+
+    [Fact]
+    public void A_larger_entry_margin_gets_a_proportionally_larger_top_up()
+    {
+        var topUp = UnexplainedPumpShort.TopUpMargin(9m, 0.05m, 0m, 1m, 100m);
+
+        topUp.Should().BeApproximately(20.6m, 0.05m);
+        UnexplainedPumpShort.ShortLiquidationPercent(9m, 0.05m, 0m, 900m, topUp).Should().BeGreaterThan(7.5m);
+    }
+
+    [Fact]
+    public void An_open_short_with_room_above_its_stop_gets_no_margin()
+    {
+        UnexplainedPumpShort.MarginToHoldStop(liquidationPrice: 1.09m, stopPrice: 1.065m, quantity: 180m, maintenanceRate: 0.05m, bufferPercent: 1m)
+            .Should().Be(0m);
+    }
+
+    [Fact]
+    public void Funding_that_pulls_liquidation_under_the_stop_is_paid_back_with_margin()
+    {
+        var entry = 1m;
+        var quantity = 180m;
+        var stop = entry * 1.065m;
+        var liquidation = 1.06m;
+
+        var amount = UnexplainedPumpShort.MarginToHoldStop(liquidation, stop, quantity, 0.05m, 1m);
+
+        amount.Should().BeGreaterThan(0m);
+        var moved = liquidation + amount / (quantity * 1.05m);
+        moved.Should().BeGreaterThan(stop * 1.01m);
+    }
+
+    [Fact]
+    public void Without_the_extra_margin_the_stop_moves_inside_liquidation()
+    {
+        var liquidation = UnexplainedPumpShort.ShortLiquidationPercent(9m, 0.05m, 0m, 180m);
+        var stop = UnexplainedPumpShort.FallbackStopPercent(liquidation, 1m);
+
+        stop.Should().BeGreaterThan(0m);
+        stop.Should().BeLessThan(liquidation);
+        UnexplainedPumpShort.FallbackStopPercent(9m, 1m).Should().Be(UnexplainedPumpShort.MaxStopPercent);
     }
 
     [Fact]

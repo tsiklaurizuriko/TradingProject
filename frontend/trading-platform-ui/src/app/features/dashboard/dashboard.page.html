@@ -137,41 +137,25 @@
   <div class="dash-bots">
     <app-bot-table title="Live Bots" [bots]="activeBots()" [positions]="modePositions()" [signals]="trading.workspaceSignals()" (start)="startBot($event)" (stop)="stopBot($event)" />
   </div>
-  <section class="panel dash-news">
+  <section class="panel dash-news dash-pump">
     <div class="section-head">
-      <div class="tabs" role="tablist">
-        <button type="button" [class.is-on]="newsTab() === 'pump'" (click)="newsTab.set('pump')">
-          Pump shorts ({{ pumpOpen().length }})
-        </button>
-        <button type="button" [class.is-on]="newsTab() === 'news'" (click)="newsTab.set('news')">
-          News ({{ newsRows().length }})
-        </button>
-      </div>
+      <h2>Pump shorts</h2>
       <div class="section-head-meta">
-        @if (newsTab() === 'pump') {
-          <span class="badge" [class.badge-running]="pumpScanning()" [class.badge-stopped]="!pumpScanning()">
-            {{ pumpScanning() ? 'Scanning' : 'Off' }}
-          </span>
-          @if (newsDesk()?.pump?.lastScanUtc) {
-            <span class="tiny">Last scan {{ when(newsDesk()!.pump!.lastScanUtc) }}</span>
-          }
-        } @else {
-          <span class="badge" [class.badge-running]="newsDesk()?.running" [class.badge-stopped]="!newsDesk()?.running">
-            {{ newsDesk()?.running ? 'Running' : 'Stopped' }}
-          </span>
+        <span class="badge" [class.badge-running]="pumpScanning()" [class.badge-stopped]="!pumpScanning()">
+          {{ pumpScanning() ? 'Scanning' : 'Off' }}
+        </span>
+        @if (pumpDesk()?.lastScanUtc) {
+          <span class="tiny">Last scan {{ when(pumpDesk()!.lastScanUtc) }}</span>
         }
-        <a class="tiny" routerLink="/news">View all</a>
+        <a class="tiny" routerLink="/pump-shorts">View all</a>
       </div>
     </div>
-    @if (newsTab() === 'pump') {
-      <div class="tabs pump-tabs" role="tablist">
-        <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
-        <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>
-        <button type="button" [class.is-on]="pumpTab() === 'history'" (click)="pumpTab.set('history')">History ({{ pumpHistory().length }})</button>
-      </div>
-    }
+    <div class="tabs pump-tabs" role="tablist">
+      <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
+      <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>
+      <button type="button" [class.is-on]="pumpTab() === 'history'" (click)="pumpTab.set('history')">History ({{ pumpHistory().length }})</button>
+    </div>
     <div class="table-scroll">
-      @if (newsTab() === 'pump') {
         @if (pumpTab() === 'open') {
           <table class="data-table">
             <thead>
@@ -261,6 +245,83 @@
             </tbody>
           </table>
         }
+    </div>
+  </section>
+  <section class="panel dash-news">
+    <div class="section-head">
+      <h2>News</h2>
+      <div class="section-head-meta">
+        <span class="badge" [class.badge-running]="newsDesk()?.running" [class.badge-stopped]="!newsDesk()?.running">
+          {{ newsDesk()?.running ? 'Running' : 'Stopped' }}
+        </span>
+        <a class="tiny" routerLink="/news">View all</a>
+      </div>
+    </div>
+    <div class="tabs pump-tabs" role="tablist">
+      <button type="button" [class.is-on]="newsTab() === 'decisions'" (click)="newsTab.set('decisions')">Decisions ({{ newsRows().length }})</button>
+      <button type="button" [class.is-on]="newsTab() === 'signals'" (click)="newsTab.set('signals')">Signals ({{ newsSignals().length }})</button>
+      <button type="button" [class.is-on]="newsTab() === 'open'" (click)="newsTab.set('open')">Open ({{ newsOpen().length }})</button>
+      <button type="button" [class.is-on]="newsTab() === 'history'" (click)="newsTab.set('history')">History ({{ newsHistory().length }})</button>
+    </div>
+    <div class="table-scroll">
+      @if (newsTab() === 'open') {
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Coin</th>
+              <th>Side</th>
+              <th class="num">Entry</th>
+              <th class="num">Stop</th>
+              <th class="num">Target</th>
+              <th class="num">PnL</th>
+              <th>Opened</th>
+            </tr>
+          </thead>
+          <tbody>
+            @if (!newsOpen().length) {
+              <tr><td colspan="7" class="tiny">No news position is open.</td></tr>
+            }
+            @for (row of newsOpen(); track row.requestedAt + row.coin) {
+              <tr>
+                <td><strong>{{ row.coin }}</strong></td>
+                <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ row.side === 'SHORT' ? 'Short' : 'Long' }}</span></td>
+                <td class="num">{{ price(row.entry) }}</td>
+                <td class="num">{{ price(row.stopLoss) }}</td>
+                <td class="num">{{ price(row.takeProfit) }}</td>
+                <td class="num" [class]="pnlClass(row.unrealizedPnl ?? 0)">{{ row.unrealizedPnl == null ? '—' : signedMoney(row.unrealizedPnl) }}</td>
+                <td>{{ when(row.filledAt || row.requestedAt) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      } @else if (newsTab() === 'history') {
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Coin</th>
+              <th>Side</th>
+              <th class="num">Result</th>
+              <th>Exit</th>
+              <th>News</th>
+              <th>Opened</th>
+            </tr>
+          </thead>
+          <tbody>
+            @if (!newsHistory().length) {
+              <tr><td colspan="6" class="tiny">No news order has closed or been rejected yet.</td></tr>
+            }
+            @for (row of newsHistory(); track row.requestedAt + row.coin) {
+              <tr>
+                <td><strong>{{ row.coin }}</strong></td>
+                <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ row.side === 'SHORT' ? 'Short' : 'Long' }}</span></td>
+                <td class="num" [class]="pnlClass(row.realizedPnl ?? 0)">{{ row.filledAt && row.realizedPnl != null ? signedMoney(row.realizedPnl) : '—' }}</td>
+                <td><span class="badge" [class]="newsExitClass(row)">{{ newsExitLabel(row) }}</span></td>
+                <td class="news-detail" [title]="row.headline">{{ row.headline }}</td>
+                <td>{{ when(row.requestedAt) }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
       } @else {
         <table class="data-table">
           <thead>
@@ -272,21 +333,21 @@
             </tr>
           </thead>
           <tbody>
-            @if (!newsRows().length) {
+            @if (!newsList().length) {
               <tr>
-                <td colspan="4" class="tiny">No news decision yet.</td>
+                <td colspan="4" class="tiny">{{ newsTab() === 'signals' ? 'No long or short signal yet.' : 'No news decision yet.' }}</td>
               </tr>
             }
-            @for (row of newsRows(); track row.coin + row.at + row.headline) {
+            @for (row of newsList(); track row.coin + row.at + row.headline) {
               <tr>
-                <td><strong>{{ row.coin || 'News' }}</strong></td>
+                <td><strong>{{ row.coin && row.coin !== 'UNKNOWN' ? row.coin : '—' }}</strong></td>
                 <td>
                   <span class="badge" [class.badge-long]="row.verdict === 'LONG'" [class.badge-short]="row.verdict === 'SHORT'" [class.badge-stopped]="row.verdict !== 'LONG' && row.verdict !== 'SHORT'">
                     {{ newsVerdict(row) }}
                   </span>
                   <span class="tiny" style="margin-left:8px">{{ orderLabel(row.orderState) }}</span>
                 </td>
-                <td class="news-detail">{{ row.headline }}</td>
+                <td class="news-detail" [title]="row.why || row.headline">{{ row.headline }}</td>
                 <td>{{ when(row.at) }}</td>
               </tr>
             }

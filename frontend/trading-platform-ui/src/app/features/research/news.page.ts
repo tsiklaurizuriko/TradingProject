@@ -1,22 +1,65 @@
-import { Component, inject, signal } from '@angular/core';
+import { Component, computed, inject, signal } from '@angular/core';
 import { TradingService } from '../../core/trading/trading.service';
-import { NewsActivityItem, NewsDeskDto, NewsFeedItem, UnexplainedPumpCheck, UnexplainedPumpPosition, pnlClass, pumpClosedPositions, pumpOpenPositions, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
-import { IconComponent } from '../../shared/icon/icon';
+import {
+  NewsActivityItem,
+  NewsDeskDto,
+  NewsOrderItem,
+  NewsStatsDto,
+  pnlClass,
+  signedMoney,
+} from '../../core/trading/trading.models';
 
-type NewsFilter = 'all' | 'orders' | 'skipped';
+type NewsTab = 'overview' | 'orders' | 'decisions' | 'feed' | 'sources';
+type VerdictFilter = 'all' | 'signals' | 'skipped';
+
+const REASONS: Record<string, string> = {
+  UNKNOWN_ASSET: 'Not about a listed coin',
+  NEWS_TOO_OLD: 'News too old',
+  LOW_CONFIDENCE: 'Low confidence',
+  LOW_IMPACT: 'Low impact',
+  NO_CLEAR_DIRECTION: 'No clear direction',
+  AI_DECLINED: 'AI said not to trade',
+  UNVERIFIED_SOURCE: 'Unverified source',
+  AI_ANALYSIS_FAILED: 'AI analysis failed',
+  INVALID_AI_RESPONSE: 'Invalid AI answer',
+  LOOKAHEAD: 'Timestamp error',
+  ALREADY_PRICED_IN: 'Already priced in',
+  MARKET_CONFLICT: 'Market moves against the news',
+  INSUFFICIENT_MARKET_DATA: 'Market data missing',
+  STALE_MARKET_DATA: 'Market data stale',
+  LOW_LIQUIDITY: 'Low liquidity',
+  WIDE_SPREAD: 'Spread too wide',
+  EXPECTED_EDGE_TOO_SMALL: 'Expected move too small',
+  RISK_LIMIT: 'Risk limit',
+  EXISTING_POSITION: 'Coin already in a position',
+  COOLDOWN: 'Coin in cooldown',
+  EVENT_ALREADY_TRADED: 'Event already traded',
+  DUPLICATE_EVENT: 'Duplicate story',
+  STABLECOIN: 'Stablecoin',
+  OTHER: 'Other',
+};
 
 @Component({
   selector: 'app-news-page',
-  imports: [IconComponent],
   template: `
     <header class="page-header">
       <div>
         <h1>News</h1>
-        <p>Each card is one decision: what the news was, what we decided, and whether an order went to Binance.</p>
+        <p>Every story is read by the AI, checked against the market, and either sent to Binance or skipped with a reason.</p>
       </div>
-      <button type="button" class="btn" [class.danger]="desk()?.running" (click)="toggle()">
-        {{ desk()?.running ? 'Stop' : 'Start news trading' }}
-      </button>
+      <div class="header-actions">
+        @if (desk()) {
+          <span class="badge" [class.badge-running]="desk()!.running" [class.badge-stopped]="!desk()!.running">
+            {{ desk()!.running ? 'Running' : 'Stopped' }}
+          </span>
+          <span class="badge" [class.badge-live]="desk()!.mode === 'Live'" [class.badge-stopped]="desk()!.mode !== 'Live'">
+            {{ desk()!.mode === 'Live' ? 'Live orders' : desk()!.mode }}
+          </span>
+        }
+        <button type="button" class="btn" [class.danger]="desk()?.running" (click)="toggle()">
+          {{ desk()?.running ? 'Stop' : 'Start news trading' }}
+        </button>
+      </div>
     </header>
 
     @if (error()) {
@@ -24,362 +67,509 @@ type NewsFilter = 'all' | 'orders' | 'skipped';
     } @else if (!desk()) {
       <section class="panel">Loading news…</section>
     } @else {
-      <section class="news-status">
-        <span class="badge" [class.badge-running]="desk()!.running" [class.badge-stopped]="!desk()!.running">
-          {{ desk()!.running ? 'Running' : 'Stopped' }}
-        </span>
-        <span class="badge" [class.badge-live]="desk()!.mode === 'Live'" [class.badge-stopped]="desk()!.mode !== 'Live'">
-          {{ desk()!.mode === 'Live' ? 'Live orders on' : desk()!.mode }}
-        </span>
-        @if (desk()!.collectionStatus) {
-          <span class="tiny">Last collection: {{ desk()!.collectionStatus }}</span>
-        }
-      </section>
+      <nav class="tabs news-nav" role="tablist">
+        <button type="button" [class.is-on]="tab() === 'overview'" (click)="tab.set('overview')">Overview</button>
+        <button type="button" [class.is-on]="tab() === 'orders'" (click)="tab.set('orders')">
+          Orders <span class="count">{{ orders().length }}</span>
+        </button>
+        <button type="button" [class.is-on]="tab() === 'decisions'" (click)="tab.set('decisions')">
+          Decisions <span class="count">{{ decisions().length }}</span>
+        </button>
+        <button type="button" [class.is-on]="tab() === 'feed'" (click)="tab.set('feed')">
+          Feed <span class="count">{{ feed().length }}</span>
+        </button>
+        <button type="button" [class.is-on]="tab() === 'sources'" (click)="tab.set('sources')">
+          Sources
+          @if (failingSources()) { <span class="count bad">{{ failingSources() }}</span> }
+        </button>
+      </nav>
 
-      <section class="panel pump-panel">
-        <div class="section-head">
-          <h2>Pump shorts</h2>
-          <span class="badge" [class.badge-running]="pumpEnabled()" [class.badge-stopped]="!pumpEnabled()">
-            {{ pumpEnabled() ? 'Scanning' : 'Off' }}
-          </span>
-          @if (pump()?.lastScanUtc) {
-            <span class="tiny">Last scan {{ when(pump()!.lastScanUtc!) }}</span>
-          }
-        </div>
-        <p class="tiny pump-lead">A coin up more than 150% in 24 hours, with no public reason, is shorted once price is 30% to 60% under the high.</p>
-        <div class="tabs pump-tabs" role="tablist">
-          <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
-          <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>
-          <button type="button" [class.is-on]="pumpTab() === 'history'" (click)="pumpTab.set('history')">History ({{ pumpHistory().length }})</button>
-        </div>
-        <div class="table-wrap">
-          @if (pumpTab() === 'open') {
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Coin</th>
-                  <th>Side</th>
-                  <th class="num">Entry</th>
-                  <th class="num">Mark</th>
-                  <th class="num">Qty</th>
-                  <th class="num">PnL</th>
-                  <th>High</th>
-                  <th>Opened</th>
-                </tr>
-              </thead>
-              <tbody>
-                @if (!pumpOpen().length) {
-                  <tr><td colspan="8" class="tiny">No pump short is open.</td></tr>
-                }
-                @for (row of pumpOpen(); track row.coin + row.openedAt) {
-                  <tr>
-                    <td><strong>{{ base(row.coin) }}</strong></td>
-                    <td><span class="badge badge-short">Short</span></td>
-                    <td class="num">{{ price(row.entry) }}</td>
-                    <td class="num">{{ price(row.mark) }}</td>
-                    <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                    <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
-                    <td class="num">{{ price(row.pumpHigh) }}</td>
-                    <td>{{ when(row.openedAt) }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          } @else if (pumpTab() === 'waiting') {
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Coin</th>
-                  <th>Status</th>
-                  <th class="num">Price</th>
-                  <th class="num">High</th>
-                  <th>Why it is waiting</th>
-                  <th>Seen</th>
-                </tr>
-              </thead>
-              <tbody>
-                @if (!pumpWaiting().length) {
-                  <tr><td colspan="6" class="tiny">No coin is waiting for a short.</td></tr>
-                }
-                @for (row of pumpWaiting(); track row.coin) {
-                  <tr>
-                    <td><strong>{{ base(row.coin) }}</strong></td>
-                    <td><span class="badge badge-paused">{{ orderLabel(row.orderState) }}</span></td>
-                    <td class="num">{{ row.entry ? price(row.entry) : '—' }}</td>
-                    <td class="num">{{ row.pumpHigh ? price(row.pumpHigh) : '—' }}</td>
-                    <td>{{ riseLine(row) }}. {{ row.reason }}</td>
-                    <td>{{ when(row.at) }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          } @else {
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Coin</th>
-                  <th class="num">Entry</th>
-                  <th class="num">Qty</th>
-                  <th class="num">Result</th>
-                  <th>Detail</th>
-                  <th>Opened</th>
-                </tr>
-              </thead>
-              <tbody>
-                @if (!pumpHistory().length) {
-                  <tr><td colspan="6" class="tiny">No pump short has closed yet.</td></tr>
-                }
-                @for (row of pumpHistory(); track row.coin + row.openedAt) {
-                  <tr>
-                    <td><strong>{{ base(row.coin) }}</strong></td>
-                    <td class="num">{{ price(row.entry) }}</td>
-                    <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                    <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
-                    <td>{{ row.closeReason || 'Closed' }}</td>
-                    <td>{{ when(row.openedAt) }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          }
-        </div>
-      </section>
-
-      <section class="news-stats">
-        <article class="card">
-          <span>Orders sent</span>
-          <strong>{{ orderCount() }}</strong>
-          <small>in the list below</small>
-        </article>
-        <article class="card">
-          <span>No order</span>
-          <strong>{{ skippedCount() }}</strong>
-          <small>skipped, with a reason</small>
-        </article>
-        <article class="card">
-          <span>Coins watched</span>
-          <strong>{{ desk()!.universeCount }}</strong>
-          <small>USDT-M perpetuals</small>
-        </article>
-      </section>
-
-      <div class="tabs news-tabs">
-        <button type="button" [class.is-on]="filter() === 'all'" (click)="filter.set('all')">All {{ cards().length }}</button>
-        <button type="button" [class.is-on]="filter() === 'orders'" (click)="filter.set('orders')">Orders {{ orderCount() }}</button>
-        <button type="button" [class.is-on]="filter() === 'skipped'" (click)="filter.set('skipped')">No order {{ skippedCount() }}</button>
-      </div>
-
-      @if (!visible().length) {
-        <section class="panel">
-          <h2>No decisions yet</h2>
-          <p class="tiny">When a news item is checked, it shows up here with the reason an order was sent or skipped.</p>
-        </section>
-      } @else {
-        <section class="decision-list">
-          @for (card of visible(); track card.coin + card.at + card.headline) {
-            <article class="decision" [class.is-long]="card.verdict === 'LONG'" [class.is-short]="card.verdict === 'SHORT'">
-              <header>
-                <div class="decision-coin">
-                  <strong>{{ base(card.coin) }}</strong>
-                  <span>{{ card.coin || 'No coin' }}</span>
-                </div>
-                <span class="badge" [class.badge-long]="card.verdict === 'LONG'" [class.badge-short]="card.verdict === 'SHORT'" [class.badge-stopped]="card.verdict === 'NO_TRADE'">
-                  {{ verdictLabel(card.verdict) }}
-                </span>
-                <span class="badge" [class.badge-ok]="sent(card)" [class.badge-error]="card.orderState === 'Rejected'" [class.badge-stopped]="!sent(card) && card.orderState !== 'Rejected'">
-                  {{ orderLabel(card.orderState) }}
-                </span>
-                <time>{{ when(card.at) }}</time>
-              </header>
-              @if (card.url) {
-                <a class="headline" [href]="card.url" target="_blank" rel="noopener">{{ card.headline }}</a>
-              } @else {
-                <p class="headline">{{ card.headline }}</p>
+      @switch (tab()) {
+        @case ('overview') {
+          <div class="period">
+            <span class="tiny">Period</span>
+            <div class="tabs">
+              @for (d of [1, 7, 30]; track d) {
+                <button type="button" [class.is-on]="days() === d" (click)="setDays(d)">{{ d === 1 ? '24h' : d + ' days' }}</button>
               }
-              <p class="why">{{ card.why }}</p>
-              <p class="meta">
-                @if (card.source) { <span>{{ card.source }}</span> }
-                @if (card.confidence != null) { <span>Confidence {{ card.confidence }}</span> }
-                @if (card.impact != null) { <span>Impact {{ card.impact }}</span> }
-                @if (card.alreadyPricedIn != null) { <span>Already priced {{ card.alreadyPricedIn }}</span> }
-              </p>
-              @if (card.orderLine) {
-                <p class="order-line">{{ card.orderLine }}</p>
-              }
+            </div>
+          </div>
+
+          <section class="kpis">
+            <article class="card kpi">
+              <span>Realized PnL</span>
+              <strong [class]="pnlClass(stats()?.realizedPnl)">{{ usdt(stats()?.realizedPnl) }}</strong>
+              <small>{{ (stats()?.wins ?? 0) + (stats()?.losses ?? 0) }} closed trades</small>
             </article>
-          }
-        </section>
-      }
+            <article class="card kpi">
+              <span>Open PnL</span>
+              <strong [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }}</strong>
+              <small>{{ openOrders().length }} open {{ openOrders().length === 1 ? 'position' : 'positions' }}</small>
+            </article>
+            <article class="card kpi">
+              <span>Win rate</span>
+              <strong>{{ winRate() }}</strong>
+              <small>{{ stats()?.wins ?? 0 }} won · {{ stats()?.losses ?? 0 }} lost</small>
+            </article>
+            <article class="card kpi">
+              <span>Orders sent</span>
+              <strong>{{ stats()?.orders ?? 0 }}</strong>
+              <small>{{ stats()?.signals ?? 0 }} long or short signals</small>
+            </article>
+            <article class="card kpi">
+              <span>AI analyzed</span>
+              <strong>{{ stats()?.analyzedOk ?? 0 }}</strong>
+              <small>of {{ stats()?.analyzed ?? 0 }} stories</small>
+            </article>
+            <article class="card kpi">
+              <span>Articles read</span>
+              <strong>{{ stats()?.articles ?? 0 }}</strong>
+              <small>{{ desk()!.universeCount }} coins watched</small>
+            </article>
+          </section>
 
-      <section class="panel" [class.is-collapsed]="!sourcesOpen()">
-        <div class="section-head">
-          <button type="button" class="section-fold" (click)="sourcesOpen.set(!sourcesOpen())" [attr.aria-expanded]="sourcesOpen()">
-            <app-icon name="chevron" [class.is-closed]="!sourcesOpen()" />
-            <h2>Sources</h2>
-          </button>
-        </div>
-        @if (sourcesOpen()) {
-          @if (!providers().length) {
-            <p class="tiny">No source has been polled yet.</p>
-          } @else {
-            <ul class="source-list">
-              @for (row of providers(); track row.provider) {
-                <li>
-                  <span class="status-dot" [class.ok]="row.status === 'Working'" [class.warn]="row.status === 'Waiting' || row.status === 'Pending'" [class.bad]="row.status === 'Failing' || row.status === 'Disabled'"></span>
-                  <strong>{{ row.provider }}</strong>
-                  <span>{{ sourceLine(row.status, row.lastSuccessUtc, row.lastError) }}</span>
-                </li>
+          <div class="overview-grid">
+            <section class="panel">
+              <div class="section-head"><h2>Why no order</h2><span class="tiny">{{ stats()?.decisions ?? 0 }} decisions</span></div>
+              @if (!rejections().length) {
+                <p class="tiny">No decision in this period.</p>
+              } @else {
+                <ul class="bars">
+                  @for (row of rejections(); track row.reason) {
+                    <li>
+                      <button type="button" class="bar-row" (click)="showReason(row.reason)">
+                        <span class="bar-label">{{ reasonLabel(row.reason) }}</span>
+                        <span class="bar-track"><span class="bar-fill" [style.width.%]="row.share"></span></span>
+                        <span class="bar-value">{{ row.count }}</span>
+                      </button>
+                    </li>
+                  }
+                </ul>
               }
-            </ul>
+            </section>
+
+            <section class="panel">
+              <div class="section-head">
+                <h2>Latest orders</h2>
+                <button type="button" class="link" (click)="tab.set('orders')">All orders</button>
+              </div>
+              @if (!orders().length) {
+                <p class="tiny">No news order has been sent yet. Signals need a confirmed coin-specific story and a market that agrees.</p>
+              } @else {
+                <ul class="mini-list">
+                  @for (row of orders().slice(0, 5); track row.requestedAt + row.coin) {
+                    <li>
+                      <strong>{{ base(row.coin) }}</strong>
+                      <span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ sideLabel(row.side) }}</span>
+                      <span class="grow tiny">{{ when(row.requestedAt) }}</span>
+                      <span [class]="pnlClass(orderPnl(row))">{{ usdt(orderPnl(row)) }}</span>
+                    </li>
+                  }
+                </ul>
+              }
+
+              <div class="section-head spaced">
+                <h2>Latest decisions</h2>
+                <button type="button" class="link" (click)="tab.set('decisions')">All decisions</button>
+              </div>
+              <ul class="mini-list">
+                @for (card of decisions().slice(0, 6); track card.coin + card.at + card.headline) {
+                  <li>
+                    <strong>{{ base(card.coin) }}</strong>
+                    <span class="badge" [class.badge-long]="card.verdict === 'LONG'" [class.badge-short]="card.verdict === 'SHORT'" [class.badge-stopped]="card.verdict === 'NO_TRADE'">
+                      {{ verdictLabel(card.verdict) }}
+                    </span>
+                    <span class="grow ellipsis">{{ card.headline }}</span>
+                    <span class="tiny">{{ when(card.at) }}</span>
+                  </li>
+                }
+              </ul>
+            </section>
+          </div>
+        }
+
+        @case ('orders') {
+          <section class="kpis three">
+            <article class="card kpi">
+              <span>Open</span>
+              <strong>{{ openOrders().length }}</strong>
+              <small [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }} unrealized</small>
+            </article>
+            <article class="card kpi">
+              <span>Closed</span>
+              <strong>{{ closedOrders().length }}</strong>
+              <small [class]="pnlClass(closedPnl())">{{ usdt(closedPnl()) }} realized</small>
+            </article>
+            <article class="card kpi">
+              <span>Not filled</span>
+              <strong>{{ unfilledOrders().length }}</strong>
+              <small>rejected or not sent by Binance</small>
+            </article>
+          </section>
+
+          <section class="panel">
+            <div class="section-head"><h2>Open positions</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Coin</th><th>Side</th><th class="num">Entry</th><th class="num">Qty</th>
+                    <th class="num">Stop</th><th class="num">Target</th><th class="num">PnL</th><th>Opened</th><th>Closes by</th><th>News</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (!openOrders().length) {
+                    <tr><td colspan="10" class="tiny">No news position is open.</td></tr>
+                  }
+                  @for (row of openOrders(); track row.requestedAt + row.coin) {
+                    <tr>
+                      <td><strong>{{ base(row.coin) }}</strong></td>
+                      <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ sideLabel(row.side) }}</span></td>
+                      <td class="num">{{ price(row.entry) }}</td>
+                      <td class="num">{{ price(row.quantity) }}</td>
+                      <td class="num">{{ price(row.stopLoss) }}</td>
+                      <td class="num">{{ price(row.takeProfit) }}</td>
+                      <td class="num" [class]="pnlClass(row.unrealizedPnl)">{{ usdt(row.unrealizedPnl) }}</td>
+                      <td>{{ when(row.filledAt || row.requestedAt) }}</td>
+                      <td>{{ horizonEnd(row) }}</td>
+                      <td class="headline-cell">
+                        @if (row.url) { <a [href]="row.url" target="_blank" rel="noopener">{{ row.headline }}</a> } @else { {{ row.headline }} }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="section-head"><h2>Order history</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Coin</th><th>Side</th><th class="num">Entry</th><th class="num">Qty</th><th class="num">Result</th>
+                    <th>Exit</th><th>Opened</th><th>Held</th><th class="num">News to fill</th><th>News</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @if (!historyOrders().length) {
+                    <tr><td colspan="10" class="tiny">No news order has closed or been rejected yet.</td></tr>
+                  }
+                  @for (row of historyOrders(); track row.requestedAt + row.coin) {
+                    <tr>
+                      <td><strong>{{ base(row.coin) }}</strong></td>
+                      <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ sideLabel(row.side) }}</span></td>
+                      <td class="num">{{ price(row.entry) }}</td>
+                      <td class="num">{{ price(row.quantity) }}</td>
+                      <td class="num" [class]="pnlClass(row.realizedPnl)">{{ row.filledAt ? usdt(row.realizedPnl) : '—' }}</td>
+                      <td><span class="badge" [class]="exitClass(row)">{{ exitLabel(row) }}</span></td>
+                      <td>{{ when(row.requestedAt) }}</td>
+                      <td>{{ held(row) }}</td>
+                      <td class="num">{{ row.newsToFillMs != null ? seconds(row.newsToFillMs) : '—' }}</td>
+                      <td class="headline-cell">
+                        @if (row.url) { <a [href]="row.url" target="_blank" rel="noopener">{{ row.headline }}</a> } @else { {{ row.headline }} }
+                      </td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
+
+        @case ('decisions') {
+          <section class="filters">
+            <div class="tabs">
+              <button type="button" [class.is-on]="verdict() === 'all'" (click)="verdict.set('all')">All</button>
+              <button type="button" [class.is-on]="verdict() === 'signals'" (click)="verdict.set('signals')">Long or short</button>
+              <button type="button" [class.is-on]="verdict() === 'skipped'" (click)="verdict.set('skipped')">No order</button>
+            </div>
+            <input class="coin-search" type="search" placeholder="Filter by coin" [value]="coinFilter()" (input)="coinFilter.set($any($event.target).value)" />
+          </section>
+          <section class="chips">
+            <button type="button" class="chip" [class.is-on]="!reason()" (click)="reason.set(null)">Every reason</button>
+            @for (row of decisionReasons(); track row.reason) {
+              <button type="button" class="chip" [class.is-on]="reason() === row.reason" (click)="reason.set(row.reason)">
+                {{ reasonLabel(row.reason) }} <span>{{ row.count }}</span>
+              </button>
+            }
+          </section>
+
+          @if (!visibleDecisions().length) {
+            <section class="panel"><p class="tiny">No decision matches these filters.</p></section>
+          } @else {
+            <section class="decision-list">
+              @for (card of visibleDecisions(); track card.coin + card.at + card.headline) {
+                <article class="decision" [class.is-long]="card.verdict === 'LONG'" [class.is-short]="card.verdict === 'SHORT'">
+                  <header>
+                    <div class="decision-coin">
+                      <strong>{{ base(card.coin) }}</strong>
+                      <span>{{ card.source }}</span>
+                    </div>
+                    <span class="badge" [class.badge-long]="card.verdict === 'LONG'" [class.badge-short]="card.verdict === 'SHORT'" [class.badge-stopped]="card.verdict === 'NO_TRADE'">
+                      {{ verdictLabel(card.verdict) }}
+                    </span>
+                    @if (card.reason) {
+                      <span class="badge badge-paused">{{ reasonLabel(card.reason) }}</span>
+                    }
+                    <span class="badge" [class.badge-ok]="sent(card)" [class.badge-error]="card.orderState === 'Rejected'" [class.badge-stopped]="!sent(card) && card.orderState !== 'Rejected'">
+                      {{ orderLabel(card.orderState) }}
+                    </span>
+                    <time>{{ when(card.at) }}</time>
+                  </header>
+                  @if (card.url) {
+                    <a class="headline" [href]="card.url" target="_blank" rel="noopener">{{ card.headline }}</a>
+                  } @else {
+                    <p class="headline">{{ card.headline }}</p>
+                  }
+                  <p class="why">{{ card.why }}</p>
+                  @if (card.confidence != null || card.impact != null || card.alreadyPricedIn != null) {
+                    <div class="scores">
+                      @if (card.confidence != null) { <span class="score"><em>Confidence</em><b>{{ card.confidence }}</b><i><u [style.width.%]="card.confidence"></u></i></span> }
+                      @if (card.impact != null) { <span class="score"><em>Impact</em><b>{{ card.impact }}</b><i><u [style.width.%]="card.impact"></u></i></span> }
+                      @if (card.alreadyPricedIn != null) { <span class="score"><em>Already priced</em><b>{{ card.alreadyPricedIn }}</b><i><u class="warn" [style.width.%]="card.alreadyPricedIn"></u></i></span> }
+                    </div>
+                  }
+                  @if (card.orderLine) {
+                    <p class="order-line">{{ card.orderLine }}</p>
+                  }
+                </article>
+              }
+            </section>
+            @if (filteredDecisions().length > visibleDecisions().length) {
+              <button type="button" class="btn more" (click)="pageSize.set(pageSize() + 30)">Show more ({{ filteredDecisions().length - visibleDecisions().length }} left)</button>
+            }
           }
         }
-      </section>
+
+        @case ('feed') {
+          <section class="panel">
+            <div class="section-head"><h2>Latest stories</h2><span class="tiny">What came in from the sources, and what the AI made of it.</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Time</th><th>Source</th><th>Headline</th><th>Coin</th><th>AI view</th><th class="num">Impact</th><th class="num">Confidence</th></tr>
+                </thead>
+                <tbody>
+                  @if (!feed().length) {
+                    <tr><td colspan="7" class="tiny">No story was stored in the last hours.</td></tr>
+                  }
+                  @for (item of feed(); track item.url + item.publishedAt) {
+                    <tr>
+                      <td class="nowrap">{{ when(item.publishedAt) }}</td>
+                      <td class="nowrap">{{ item.publisher }}</td>
+                      <td class="headline-cell">
+                        <a [href]="item.url" target="_blank" rel="noopener">{{ item.title }}</a>
+                        @if (item.detail) { <div class="tiny">{{ item.detail }}</div> }
+                      </td>
+                      <td>{{ item.coin ? base(item.coin) : '—' }}</td>
+                      <td>{{ item.classification || (item.evaluated ? 'Checked' : 'Waiting') }}</td>
+                      <td class="num">{{ pct(item.impact) }}</td>
+                      <td class="num">{{ pct(item.confidence) }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
+
+        @case ('sources') {
+          <section class="panel">
+            <div class="section-head"><h2>Sources</h2><span class="tiny">{{ desk()!.collectionStatus }}</span></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr><th>Source</th><th>Status</th><th>Last success</th><th>Next poll</th><th class="num">Fetched</th><th class="num">New</th><th class="num">Duplicates</th><th>Last error</th></tr>
+                </thead>
+                <tbody>
+                  @if (!providers().length) { <tr><td colspan="8" class="tiny">No source has been polled yet.</td></tr> }
+                  @for (row of providers(); track row.provider) {
+                    <tr>
+                      <td><strong>{{ row.provider }}</strong></td>
+                      <td class="nowrap">
+                        <span class="status-dot" [class.ok]="row.status === 'Working'" [class.warn]="row.status === 'Waiting' || row.status === 'Pending'" [class.bad]="row.status === 'Failing' || row.status === 'Disabled'"></span>
+                        {{ row.status }}
+                      </td>
+                      <td class="nowrap">{{ row.lastSuccessUtc ? when(row.lastSuccessUtc) : '—' }}</td>
+                      <td class="nowrap">{{ row.nextEligibleUtc ? when(row.nextEligibleUtc) : '—' }}</td>
+                      <td class="num">{{ row.fetched }}</td>
+                      <td class="num">{{ row.inserted }}</td>
+                      <td class="num">{{ row.deduplicated }}</td>
+                      <td class="tiny">{{ row.status === 'Failing' || row.status === 'Disabled' ? row.lastError : '' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          </section>
+        }
+      }
     }
   `,
   styles: `
-    .news-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
-    .news-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
-    .news-stats .card { display: grid; gap: 4px; }
-    .news-stats span, .news-stats small, .tiny { color: var(--text-secondary); font-size: 12px; }
-    .news-stats strong { font-size: 22px; }
-    .news-tabs { width: fit-content; margin-bottom: 12px; }
+    .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .news-nav { width: fit-content; max-width: 100%; overflow-x: auto; margin: 14px 0; }
+    .news-nav .count { margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: var(--bg-secondary); font-size: 11px; color: var(--text-secondary); }
+    .news-nav .count.bad { background: var(--danger-soft); color: #ff9aaa; }
+    .tiny { color: var(--text-secondary); font-size: 12px; }
+    .period { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+    .period .tabs { width: fit-content; }
+    .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+    .kpis.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .kpi { display: grid; gap: 4px; }
+    .kpi span, .kpi small { color: var(--text-secondary); font-size: 12px; }
+    .kpi strong { font-size: 22px; font-variant-numeric: tabular-nums; }
+    .overview-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .section-head h2 { margin: 0; margin-right: auto; }
+    .section-head.spaced { margin-top: 18px; }
+    .link { background: none; border: 0; color: var(--accent, #7aa2ff); cursor: pointer; font-size: 12px; padding: 0; }
+    .bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+    .bar-row { width: 100%; display: grid; grid-template-columns: 190px 1fr 56px; align-items: center; gap: 10px; background: none; border: 0; color: inherit; padding: 4px 0; cursor: pointer; text-align: left; font-size: 13px; }
+    .bar-row:hover .bar-label { text-decoration: underline; }
+    .bar-track { height: 8px; border-radius: 999px; background: var(--bg-secondary); overflow: hidden; }
+    .bar-fill { display: block; height: 100%; border-radius: 999px; background: linear-gradient(90deg, #5b7cfa, #8f6bff); }
+    .bar-value { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
+    .mini-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+    .mini-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+    .grow { flex: 1; min-width: 0; }
+    .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .nowrap { white-space: nowrap; }
+    .headline-cell { min-width: 260px; max-width: 460px; }
+    .headline-cell a { color: inherit; text-decoration: none; }
+    .headline-cell a:hover { text-decoration: underline; }
+    .filters { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+    .filters .tabs { width: fit-content; }
+    .coin-search { height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-card); color: inherit; min-width: 200px; }
+    .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+    .chip { border: 1px solid var(--border); background: var(--bg-card); color: var(--text-secondary); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+    .chip span { margin-left: 4px; opacity: .7; }
+    .chip.is-on { color: var(--text-primary); border-color: #5b7cfa; background: rgba(91, 124, 250, .14); }
     .decision-list { display: grid; gap: 10px; margin-bottom: 12px; }
-    .decision {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-left: 3px solid var(--border);
-      border-radius: var(--radius);
-      padding: 14px 16px;
-      display: grid;
-      gap: 8px;
-    }
+    .decision { background: var(--bg-card); border: 1px solid var(--border); border-left: 3px solid var(--border); border-radius: var(--radius); padding: 14px 16px; display: grid; gap: 8px; }
     .decision.is-long { border-left-color: var(--success); }
     .decision.is-short { border-left-color: var(--danger); }
     .decision header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .decision-coin { display: flex; align-items: baseline; gap: 8px; margin-right: auto; }
     .decision-coin strong { font-size: 16px; }
-    .decision-coin span, .decision time, .meta { color: var(--text-secondary); font-size: 12px; }
+    .decision-coin span, .decision time { color: var(--text-secondary); font-size: 12px; }
     .headline { margin: 0; font-size: 14px; font-weight: 650; color: inherit; }
     a.headline { text-decoration: none; }
     a.headline:hover { text-decoration: underline; }
     .why { margin: 0; font-size: 14px; line-height: 1.45; }
-    .meta { display: flex; gap: 12px; flex-wrap: wrap; margin: 0; }
-    .order-line {
-      margin: 0;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--bg-secondary);
-      font-size: 13px;
-    }
-    .source-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-    .source-list li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
-    .source-list span:last-child { color: var(--text-secondary); }
+    .scores { display: flex; gap: 18px; flex-wrap: wrap; }
+    .score { display: grid; grid-template-columns: auto auto; column-gap: 8px; row-gap: 3px; align-items: baseline; font-size: 12px; min-width: 130px; }
+    .score em { font-style: normal; color: var(--text-secondary); }
+    .score b { text-align: right; font-variant-numeric: tabular-nums; }
+    .score i { grid-column: 1 / -1; height: 4px; border-radius: 999px; background: var(--bg-secondary); overflow: hidden; }
+    .score u { display: block; height: 100%; background: #5b7cfa; text-decoration: none; }
+    .score u.warn { background: var(--warning); }
+    .order-line { margin: 0; padding: 8px 10px; border-radius: 8px; background: var(--bg-secondary); font-size: 13px; }
+    .more { display: block; margin: 0 auto 12px; }
     .panel { margin-bottom: 12px; }
-    .pump-panel h3 { margin: 14px 0 8px; font-size: 14px; }
-    .pump-lead { margin: 8px 0 0; }
-    .pump-panel .section-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .pump-tabs { width: fit-content; margin: 12px 0; }
-    .pump-closed { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-    .pump-closed li { display: flex; gap: 10px; flex-wrap: wrap; align-items: baseline; font-size: 13px; }
-    .pump-closed span { color: var(--text-secondary); }
     .table-wrap { overflow-x: auto; }
-    @media (max-width: 800px) { .news-stats { grid-template-columns: 1fr; } }
+    @media (max-width: 1200px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (max-width: 900px) { .overview-grid { grid-template-columns: 1fr; } .bar-row { grid-template-columns: 140px 1fr 44px; } }
+    @media (max-width: 640px) { .kpis, .kpis.three { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   `,
 })
 export class NewsPage {
   private readonly trading = inject(TradingService);
   readonly desk = signal<NewsDeskDto | null>(null);
+  readonly stats = signal<NewsStatsDto | null>(null);
+  readonly orders = signal<NewsOrderItem[]>([]);
+  readonly activity = signal<NewsActivityItem[] | null>(null);
   readonly error = signal<string | null>(null);
-  readonly sourcesOpen = signal(false);
-  readonly filter = signal<NewsFilter>('all');
-  readonly pumpTab = signal<'open' | 'waiting' | 'history'>('open');
+  readonly tab = signal<NewsTab>('overview');
+  readonly days = signal(7);
+  readonly verdict = signal<VerdictFilter>('all');
+  readonly reason = signal<string | null>(null);
+  readonly coinFilter = signal('');
+  readonly pageSize = signal(30);
+  readonly pnlClass = pnlClass;
+
+  readonly decisions = computed(() => this.activity() ?? this.desk()?.activity ?? []);
+  readonly feed = computed(() => this.desk()?.items ?? []);
+  readonly providers = computed(() => this.desk()?.providers ?? []);
+  readonly failingSources = computed(() => this.providers().filter(row => row.status === 'Failing').length);
+  readonly openOrders = computed(() => this.orders().filter(row => row.filledAt && !row.closedAt));
+  readonly closedOrders = computed(() => this.orders().filter(row => row.filledAt && row.closedAt));
+  readonly unfilledOrders = computed(() => this.orders().filter(row => !row.filledAt));
+  readonly historyOrders = computed(() => this.orders().filter(row => !row.filledAt || row.closedAt));
+  readonly openPnl = computed(() => this.openOrders().reduce((sum, row) => sum + (row.unrealizedPnl ?? 0), 0));
+  readonly closedPnl = computed(() => this.closedOrders().reduce((sum, row) => sum + (row.realizedPnl ?? 0), 0));
+
+  readonly rejections = computed(() => {
+    const rows = this.stats()?.rejections ?? [];
+    const top = Math.max(1, ...rows.map(row => row.count));
+    return rows.map(row => ({ ...row, share: (row.count / top) * 100 }));
+  });
+
+  readonly decisionReasons = computed(() => {
+    const counts = new Map<string, number>();
+    for (const card of this.decisions()) {
+      if (card.reason) {
+        counts.set(card.reason, (counts.get(card.reason) ?? 0) + 1);
+      }
+    }
+    return [...counts.entries()].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count);
+  });
+
+  readonly filteredDecisions = computed(() => {
+    const verdict = this.verdict();
+    const reason = this.reason();
+    const coin = this.coinFilter().trim().toUpperCase();
+    return this.decisions().filter(card => {
+      if (verdict === 'signals' && card.verdict === 'NO_TRADE') return false;
+      if (verdict === 'skipped' && card.verdict !== 'NO_TRADE') return false;
+      if (reason && card.reason !== reason) return false;
+      if (coin && !card.coin.toUpperCase().includes(coin)) return false;
+      return true;
+    });
+  });
+
+  readonly visibleDecisions = computed(() => this.filteredDecisions().slice(0, this.pageSize()));
 
   constructor() {
     void this.load();
     setInterval(() => void this.load(), 15000);
   }
 
-  cards(): NewsActivityItem[] {
-    const desk = this.desk();
-    if (!desk) {
-      return [];
-    }
-    if (desk.activity?.length) {
-      return desk.activity;
-    }
-    return (desk.items ?? []).map(item => this.fromFeed(item));
+  setDays(days: number): void {
+    this.days.set(days);
+    void this.loadStats();
   }
 
-  visible(): NewsActivityItem[] {
-    const filter = this.filter();
-    return this.cards().filter(card => {
-      if (filter === 'orders') {
-        return this.sent(card);
-      }
-      if (filter === 'skipped') {
-        return !this.sent(card);
-      }
-      return true;
-    });
+  showReason(reason: string): void {
+    this.reason.set(reason);
+    this.verdict.set('skipped');
+    this.pageSize.set(30);
+    this.tab.set('decisions');
   }
 
-  orderCount(): number {
-    return this.cards().filter(card => this.sent(card)).length;
+  winRate(): string {
+    const wins = this.stats()?.wins ?? 0;
+    const total = wins + (this.stats()?.losses ?? 0);
+    return total ? `${Math.round((wins / total) * 100)}%` : '—';
   }
 
-  skippedCount(): number {
-    return this.cards().filter(card => !this.sent(card)).length;
+  orderPnl(row: NewsOrderItem): number | null {
+    return row.closedAt ? row.realizedPnl : row.unrealizedPnl;
   }
 
-  providers() {
-    return this.desk()?.providers ?? [];
+  usdt(value: number | null | undefined): string {
+    return value == null ? '—' : `${signedMoney(value)} USDT`;
   }
 
-  pump() {
-    return this.desk()?.pump ?? null;
-  }
-
-  pumpEnabled(): boolean {
-    return this.pump()?.enabled === true;
-  }
-
-  readonly pnlClass = pnlClass;
-
-  pumpPositions(): UnexplainedPumpPosition[] {
-    return this.pump()?.positions ?? [];
-  }
-
-  pumpResult(row: UnexplainedPumpPosition): string {
-    if (!row.pnlKnown || row.pnl == null) {
-      return row.open ? '—' : 'Pending';
-    }
-    return signedMoney(row.pnl);
-  }
-
-  pumpChecks(): UnexplainedPumpCheck[] {
-    return this.pump()?.decisions ?? [];
-  }
-
-  pumpOpen(): UnexplainedPumpPosition[] {
-    return pumpOpenPositions(this.pumpPositions());
-  }
-
-  pumpHistory(): UnexplainedPumpPosition[] {
-    return pumpClosedPositions(this.pumpPositions());
-  }
-
-  pumpWaiting(): UnexplainedPumpCheck[] {
-    return pumpWaitingChecks(this.pumpPositions(), this.pumpChecks(), this.pump()?.lastScanUtc);
-  }
-
-  riseLine(card: UnexplainedPumpCheck): string {
-    const percent = Math.round((card.rise || 0) * 100);
-    const span = card.daySpan === 2 ? '2 days' : '24 hours';
-    return percent > 0 ? `Up ${percent}% in ${span}` : 'Rise checked';
+  pct(value: number | null): string {
+    if (value == null || value <= 0) return '—';
+    return String(Math.round(value <= 1 ? value * 100 : value));
   }
 
   price(value: number | null | undefined): string {
-    if (value == null || Number.isNaN(value)) {
+    if (value == null || Number.isNaN(value) || value === 0) {
       return '—';
     }
     const digits = value >= 100 ? 2 : value >= 1 ? 4 : 6;
@@ -394,14 +584,16 @@ export class NewsPage {
     return coin.replace(/(USDT|USDC)$/i, '') || 'News';
   }
 
+  sideLabel(side: string): string {
+    return side === 'SHORT' ? 'Short' : side === 'LONG' ? 'Long' : side;
+  }
+
   verdictLabel(verdict: string): string {
-    if (verdict === 'LONG') {
-      return 'Long';
-    }
-    if (verdict === 'SHORT') {
-      return 'Short';
-    }
-    return 'No trade';
+    return verdict === 'LONG' ? 'Long' : verdict === 'SHORT' ? 'Short' : 'No trade';
+  }
+
+  reasonLabel(code: string): string {
+    return REASONS[code] ?? code.replace(/_/g, ' ').toLowerCase().replace(/^\w/, c => c.toUpperCase());
   }
 
   orderLabel(state: string): string {
@@ -414,14 +606,41 @@ export class NewsPage {
     }
   }
 
-  sourceLine(status: string, lastSuccess: string | null, lastError: string | null): string {
-    if (lastError && (status === 'Failing' || status === 'Disabled')) {
-      return status + ' — ' + lastError;
+  exitLabel(row: NewsOrderItem): string {
+    if (!row.filledAt) {
+      return row.status === 'NOT_SENT' ? 'Not sent' : 'Not filled';
     }
-    if (lastSuccess) {
-      return status + ' — last success ' + this.when(lastSuccess);
+    switch (row.exitReason) {
+      case 'stop': return 'Stop loss';
+      case 'take': return 'Take profit';
+      case 'horizon': return 'Time exit';
+      case 'manual': return 'Closed by hand';
+      default: return 'Closed';
     }
-    return status;
+  }
+
+  exitClass(row: NewsOrderItem): string {
+    if (!row.filledAt || row.exitReason === 'stop') return 'badge badge-error';
+    if (row.exitReason === 'take') return 'badge badge-ok';
+    return 'badge badge-stopped';
+  }
+
+  horizonEnd(row: NewsOrderItem): string {
+    const start = row.filledAt || row.requestedAt;
+    if (!row.horizonMinutes) return '—';
+    return this.when(new Date(new Date(start).getTime() + row.horizonMinutes * 60000).toISOString());
+  }
+
+  held(row: NewsOrderItem): string {
+    if (!row.filledAt || !row.closedAt) return '—';
+    const minutes = Math.max(0, Math.round((new Date(row.closedAt).getTime() - new Date(row.filledAt).getTime()) / 60000));
+    if (minutes < 60) return `${minutes}m`;
+    const hours = Math.floor(minutes / 60);
+    return hours < 48 ? `${hours}h ${minutes % 60}m` : `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  }
+
+  seconds(ms: number): string {
+    return ms < 60000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms / 60000)}m`;
   }
 
   when(value: string): string {
@@ -446,61 +665,38 @@ export class NewsPage {
     }
   }
 
-  private fromFeed(item: NewsFeedItem): NewsActivityItem {
-    const classification = item.classification ?? '';
-    const verdict = /bearish|short/i.test(classification) ? 'SHORT' : /bullish|long/i.test(classification) ? 'LONG' : 'NO_TRADE';
-    return {
-      at: item.publishedAt,
-      coin: item.coin ?? '',
-      headline: item.title,
-      url: item.url || null,
-      source: item.publisher,
-      verdict,
-      orderState: 'NotSent',
-      why: humanize(item.detail),
-      orderLine: null,
-      confidence: percent(item.confidence),
-      impact: percent(item.impact),
-      alreadyPricedIn: null,
-    };
-  }
-
   private async load(): Promise<void> {
     try {
       this.desk.set(await this.trading.newsDesk());
       this.error.set(null);
     } catch {
       this.error.set('News status could not be loaded. The API may be stopped, or the news tables are not migrated yet.');
+      return;
+    }
+    await Promise.all([this.loadStats(), this.loadOrders(), this.loadActivity()]);
+  }
+
+  private async loadStats(): Promise<void> {
+    try {
+      this.stats.set(await this.trading.newsStats(this.days()));
+    } catch {
+      this.stats.set(null);
     }
   }
-}
 
-function percent(value: number | null): number | null {
-  if (value == null || value <= 0) {
-    return null;
+  private async loadOrders(): Promise<void> {
+    try {
+      this.orders.set(await this.trading.newsOrders());
+    } catch {
+      this.orders.set([]);
+    }
   }
-  return Math.round(value <= 1 ? value * 100 : value);
-}
 
-function humanize(detail: string): string {
-  const age = detail.match(/age:\s*(\d+)m exceeds (\d+)m/i);
-  if (age) {
-    return `The news is ${age[1]} minutes old. Trades stop after ${age[2]} minutes, so no order was sent.`;
+  private async loadActivity(): Promise<void> {
+    try {
+      this.activity.set(await this.trading.newsActivity(300));
+    } catch {
+      this.activity.set(null);
+    }
   }
-  if (/stopped at confidence/i.test(detail)) {
-    return 'Confidence is below the minimum. No order was sent.';
-  }
-  if (/stopped at impact/i.test(detail)) {
-    return 'Impact is below the minimum. No order was sent.';
-  }
-  if (/stopped at direction/i.test(detail)) {
-    return 'The direction is not long or short. No order was sent.';
-  }
-  if (/stopped at coin/i.test(detail)) {
-    return 'No coin was identified. No order was sent.';
-  }
-  if (!detail) {
-    return 'No order was sent.';
-  }
-  return /order/i.test(detail) ? detail : detail.replace(/\.$/, '') + '. No order was sent.';
 }

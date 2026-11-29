@@ -105,6 +105,13 @@ public static class BinanceClosedFill
             var signed = fill.Side == OrderSide.Buy ? fill.Quantity : -fill.Quantity;
             if (net == 0m)
             {
+                // A non-zero realized PnL closed a position whose entry is outside this window.
+                // Starting a trip here pairs that old close with the next entry and drops the real loss.
+                if (fill.RealizedPnl != 0m)
+                {
+                    continue;
+                }
+
                 opened = fill.Time;
                 entrySide = fill.Side;
                 feeLines.Clear();

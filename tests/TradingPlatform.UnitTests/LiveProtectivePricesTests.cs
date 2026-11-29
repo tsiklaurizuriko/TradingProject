@@ -64,7 +64,7 @@ public sealed class LiveProtectivePricesTests
             TradingPlatform.Domain.Positions.PositionSide.Short);
 
         stop.Should().Be(9.647m);
-        take.Should().Be(0.001m);
+        take.Should().Be(0.861m);
         LiveProtectivePrices.IsValidTrigger(8.613m, stop, take, TradingPlatform.Domain.Positions.PositionSide.Short)
             .Should().BeTrue();
     }

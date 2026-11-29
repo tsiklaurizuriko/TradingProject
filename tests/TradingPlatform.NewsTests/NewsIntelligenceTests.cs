@@ -226,6 +226,25 @@ public sealed class NewsIntelligenceTests
     }
 
     [Fact]
+    public void A_listed_coin_is_found_by_its_project_name()
+    {
+        var catalog = new NewsAssetCatalog(
+        [
+            new NewsAssetIdentity("KAVAUSDT", "KAVA", "USDT", null),
+            new NewsAssetIdentity("AAVEUSDT", "AAVE", "USDT", null),
+            new NewsAssetIdentity("ARBUSDT", "ARB", "USDT", null)
+        ]);
+        var kava = Story("kava", "Kava token plunges nearly 50% after bridged tokens are dumped", "", "");
+        var aave = Story("aave", "Aave Executive Reports $39 Million in Liquidations", "", "");
+        var arbitrum = Story("arb", "Arbitrum DAO approves treasury vote", "", "");
+        var events = new NewsPipeline(new NewsOptions(), catalog: catalog).Build([kava, aave, arbitrum]);
+
+        events.Single(item => item.OriginalArticles[0].Id == "kava").PrimaryAsset.Should().Be("KAVA");
+        events.Single(item => item.OriginalArticles[0].Id == "aave").PrimaryAsset.Should().Be("AAVE");
+        events.Single(item => item.OriginalArticles[0].Id == "arb").PrimaryAsset.Should().Be("ARB");
+    }
+
+    [Fact]
     public void Empty_catalog_does_not_assume_bitcoin()
     {
         var item = Event("n", Retrieved, EventDirection.Bullish);

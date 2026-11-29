@@ -257,8 +257,8 @@ export class PositionsPage {
                 <td class="num">{{ qty(row.quantity) }}</td>
                 <td class="num">{{ price(row.entryPrice) }}</td>
                 <td class="num">{{ price(row.exitPrice) }}</td>
-                <td class="num" [class]="pnlClass(row.pnL)">{{ signedMoney(row.pnL) }}</td>
-                <td class="num" [class]="pnlClass(row.pnLPercent)">{{ pct(row.pnLPercent) }}</td>
+                <td class="num" [class]="pnlClass(row.exitPrice == null ? null : row.pnL)">{{ row.exitPrice == null ? '—' : signedMoney(row.pnL) }}</td>
+                <td class="num" [class]="pnlClass(row.exitPrice == null ? null : row.pnLPercent)">{{ row.exitPrice == null ? '—' : pct(row.pnLPercent) }}</td>
                 <td class="num">{{ feeText(row.fees, row.feeStatus, row.feeAsset) }}</td>
                 <td><span class="badge" [class]="modeBadge(trading.workspace())">{{ trading.workspace() }}</span></td>
                 <td>{{ row.closedAt ? 'Closed' : 'Open' }}</td>

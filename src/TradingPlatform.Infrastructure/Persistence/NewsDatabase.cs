@@ -505,7 +505,8 @@ public sealed class NewsDatabase
             NewsActivityCopy.OrderLine(orderState, entry, quantity, stop, target, execution?.ExchangeOrderId ?? signal?.ExchangeOrderId),
             confidence is > 0 ? confidence : null,
             impact is > 0 ? impact : null,
-            alreadyPricedIn is > 0 ? alreadyPricedIn : null);
+            alreadyPricedIn is > 0 ? alreadyPricedIn : null,
+            side == "NO_TRADE" ? rejection : null);
     }
 
     public Task<IReadOnlyList<NewsFeedRow>> RecentFeedAsync(int take, CancellationToken cancellationToken) =>
@@ -642,6 +643,105 @@ public sealed class NewsDatabase
             .Where(row => row.OrderFilledAtUtc != null)
             .ToListAsync(cancellationToken);
 
+    public Task<List<NewsTradeExecution>> ListOpenExecutionsAsync(CancellationToken cancellationToken) =>
+        _db.NewsTradeExecutions
+            .Where(row => row.ClosedAtUtc == null && row.OrderFilledAtUtc != null)
+            .ToListAsync(cancellationToken);
+
+    /// <summary>Closed news positions whose Binance result is not read yet.</summary>
+    public Task<List<NewsTradeExecution>> ListUnsettledExecutionsAsync(DateTimeOffset closedAfter, CancellationToken cancellationToken) =>
+        _db.NewsTradeExecutions
+            .Where(row => row.ClosedAtUtc != null && row.ClosedAtUtc >= closedAfter && row.RealizedPnL == null && row.OrderFilledAtUtc != null)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<NewsOrderRow>> OrdersAsync(int take, CancellationToken cancellationToken)
+    {
+        var executions = await _db.NewsTradeExecutions.AsNoTracking()
+            .Where(row => row.OrderRequestedAtUtc != null)
+            .OrderByDescending(row => row.OrderRequestedAtUtc)
+            .Take(take)
+            .ToListAsync(cancellationToken);
+        var decisionIds = executions.Where(row => row.NewsTradingDecisionId != null).Select(row => row.NewsTradingDecisionId!.Value).ToList();
+        var eventIds = decisionIds.Count == 0
+            ? []
+            : await _db.NewsTradingDecisions.AsNoTracking()
+                .Where(row => decisionIds.Contains(row.Id) && row.StoredNewsEventId != null)
+                .Select(row => new { row.Id, EventId = row.StoredNewsEventId!.Value })
+                .ToListAsync(cancellationToken);
+        var ids = eventIds.Select(row => row.EventId).Distinct().ToList();
+        var articles = ids.Count == 0
+            ? []
+            : await _db.NewsArticles.AsNoTracking()
+                .Where(row => row.StoredNewsEventId != null && ids.Contains(row.StoredNewsEventId.Value))
+                .ToListAsync(cancellationToken);
+        return executions.Select(row =>
+        {
+            var eventId = eventIds.FirstOrDefault(item => item.Id == row.NewsTradingDecisionId)?.EventId;
+            var article = eventId is null
+                ? null
+                : articles.Where(item => item.StoredNewsEventId == eventId).OrderBy(item => item.PublishedAtUtc).FirstOrDefault();
+            return new NewsOrderRow(
+                row.Symbol,
+                row.Side,
+                article?.Title ?? "No headline stored for this order.",
+                string.IsNullOrWhiteSpace(article?.CanonicalUrl) ? null : article!.CanonicalUrl,
+                row.Status,
+                row.ExchangeOrderId,
+                row.EntryPrice,
+                row.Quantity,
+                row.StopLossPrice,
+                row.TakeProfitPrice,
+                row.Fees,
+                row.OrderRequestedAtUtc!.Value,
+                row.OrderFilledAtUtc,
+                row.ClosedAtUtc,
+                row.ExitReason,
+                row.RealizedPnL,
+                null,
+                row.ExpectedHorizonMinutes,
+                row.NewsToFillLatencyMs,
+                row.RiskReason);
+        }).ToList();
+    }
+
+    public async Task<NewsStatsRow> StatsAsync(DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        var articles = await _db.NewsArticles.AsNoTracking().CountAsync(row => row.ReceivedAtUtc >= since, cancellationToken);
+        var analyses = await _db.NewsAnalyses.AsNoTracking()
+            .Where(row => row.DetectedAtUtc >= since)
+            .GroupBy(row => row.Status)
+            .Select(group => new { group.Key, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var decisions = await _db.NewsTradingDecisions.AsNoTracking()
+            .Where(row => row.DecisionAtUtc >= since)
+            .GroupBy(row => new { row.Decision, row.RejectionReason })
+            .Select(group => new { group.Key.Decision, group.Key.RejectionReason, Count = group.Count() })
+            .ToListAsync(cancellationToken);
+        var orders = await _db.NewsTradeExecutions.AsNoTracking()
+            .Where(row => row.OrderRequestedAtUtc != null && row.OrderRequestedAtUtc >= since)
+            .Select(row => new { row.OrderFilledAtUtc, row.ClosedAtUtc, row.RealizedPnL })
+            .ToListAsync(cancellationToken);
+        var settled = orders.Where(row => row.RealizedPnL != null).ToList();
+        return new NewsStatsRow(
+            since,
+            articles,
+            analyses.Sum(row => row.Count),
+            analyses.Where(row => row.Key == "Ok").Sum(row => row.Count),
+            decisions.Sum(row => row.Count),
+            decisions.Where(row => row.Decision is "LONG" or "SHORT").Sum(row => row.Count),
+            orders.Count,
+            orders.Count(row => row.OrderFilledAtUtc != null && row.ClosedAtUtc == null),
+            settled.Count(row => row.RealizedPnL > 0m),
+            settled.Count(row => row.RealizedPnL <= 0m),
+            settled.Sum(row => row.RealizedPnL!.Value),
+            decisions
+                .Where(row => row.Decision is not ("LONG" or "SHORT"))
+                .GroupBy(row => string.IsNullOrWhiteSpace(row.RejectionReason) ? "OTHER" : row.RejectionReason!)
+                .Select(group => new NewsReasonCount(group.Key, group.Sum(row => row.Count)))
+                .OrderByDescending(row => row.Count)
+                .ToList());
+    }
+
     private static bool Richer(StoredNewsEvent existing, NewsEvent item)
     {
         var actionable = item.Direction is EventDirection.Bullish or EventDirection.Bearish;
@@ -684,7 +784,46 @@ public sealed record NewsActivityRow(
     string? OrderLine,
     int? Confidence,
     int? Impact,
-    int? AlreadyPricedIn);
+    int? AlreadyPricedIn,
+    string? Reason = null);
+
+public sealed record NewsOrderRow(
+    string Coin,
+    string Side,
+    string Headline,
+    string? Url,
+    string Status,
+    string? ExchangeOrderId,
+    decimal Entry,
+    decimal Quantity,
+    decimal StopLoss,
+    decimal TakeProfit,
+    decimal Fees,
+    DateTimeOffset RequestedAt,
+    DateTimeOffset? FilledAt,
+    DateTimeOffset? ClosedAt,
+    string? ExitReason,
+    decimal? RealizedPnl,
+    decimal? UnrealizedPnl,
+    int HorizonMinutes,
+    long? NewsToFillMs,
+    string? RiskReason);
+
+public sealed record NewsReasonCount(string Reason, int Count);
+
+public sealed record NewsStatsRow(
+    DateTimeOffset Since,
+    int Articles,
+    int Analyzed,
+    int AnalyzedOk,
+    int Decisions,
+    int Signals,
+    int Orders,
+    int OpenPositions,
+    int Wins,
+    int Losses,
+    decimal RealizedPnl,
+    IReadOnlyList<NewsReasonCount> Rejections);
 
 public sealed record NewsFeedRow(
     DateTimeOffset PublishedAt,

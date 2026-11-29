@@ -6,6 +6,8 @@ namespace TradingPlatform.Trading;
 
 public static class LiveProtectivePrices
 {
+    public const decimal ShortTakeFloor = 0.10m;
+
     public static (decimal StopLoss, decimal TakeProfit) FromEntry(
         decimal entryPrice,
         decimal stopLossPercent,
@@ -23,8 +25,9 @@ public static class LiveProtectivePrices
         var stopRaw = shortSide
             ? entryPrice * (1m + stopLossPercent / 100m)
             : entryPrice * (1m - stopLossPercent / 100m);
+        // Binance rejects a trigger under the contract's min price (-4013), so a far short take rests at a 90% drop, not one tick.
         var takeRaw = shortSide
-            ? entryPrice * (1m - takeProfitPercent / 100m)
+            ? entryPrice * Math.Max(ShortTakeFloor, 1m - takeProfitPercent / 100m)
             : entryPrice * (1m + takeProfitPercent / 100m);
         var stop = RoundToTick(stopRaw, tick, down: !shortSide);
         var take = RoundToTick(takeRaw, tick, down: shortSide);

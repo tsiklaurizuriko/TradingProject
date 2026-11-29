@@ -9,6 +9,41 @@ namespace TradingPlatform.UnitTests;
 public sealed class ProtectiveRatchetTests
 {
     [Fact]
+    public void Donchian_long_stop_follows_the_strategy_trail_up()
+    {
+        ProtectiveRatchet.TryTrailStrategyStop(
+                StrategyTemplateKeys.DonchianBreakout, PositionSide.Long, 100m, 90m, 95.004m, 110m, 0.01m)
+            .Should().Be(95m);
+    }
+
+    [Fact]
+    public void Donchian_short_stop_follows_the_strategy_trail_down()
+    {
+        ProtectiveRatchet.TryTrailStrategyStop(
+                StrategyTemplateKeys.DonchianBreakout, PositionSide.Short, 100m, 110m, 104.996m, 90m, 0.01m)
+            .Should().Be(105m);
+    }
+
+    [Theory]
+    [InlineData(88, 110)]
+    [InlineData(90.5, 110)]
+    [InlineData(109.95, 110)]
+    public void Donchian_trail_never_loosens_steps_under_one_percent_or_sits_at_the_mark(double strategyStop, double mark)
+    {
+        ProtectiveRatchet.TryTrailStrategyStop(
+                StrategyTemplateKeys.DonchianBreakout, PositionSide.Long, 100m, 90m, (decimal)strategyStop, (decimal)mark, 0.01m)
+            .Should().BeNull();
+    }
+
+    [Fact]
+    public void Strategy_trail_is_ignored_for_templates_that_use_the_book_stop()
+    {
+        ProtectiveRatchet.TryTrailStrategyStop(
+                StrategyTemplateKeys.MacdTrend, PositionSide.Long, 100m, 90m, 95m, 110m, 0.01m)
+            .Should().BeNull();
+    }
+
+    [Fact]
     public void Impulse_keeps_the_original_stop_until_the_trade_is_up_twenty_percent()
     {
         var early = ProtectiveRatchet.TryAdvance(

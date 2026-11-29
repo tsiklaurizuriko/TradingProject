@@ -2,7 +2,7 @@ import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TradingHubService } from '../../core/realtime/trading-hub.service';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, NewsActivityItem, NewsDeskDto, UnexplainedPumpCheck, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, NewsActivityItem, NewsDeskDto, NewsOrderItem, UnexplainedPumpCheck, UnexplainedPumpDesk, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
 import { TradingChartComponent } from '../../shared/chart/trading-chart';
@@ -45,7 +45,13 @@ export class DashboardPage {
   busy: false | 'starting' | 'stopping' = false;
   readonly confirmStartAll = signal(false);
   readonly newsDesk = signal<NewsDeskDto | null>(null);
-  readonly newsTab = signal<'pump' | 'news'>('pump');
+  readonly pumpDesk = signal<UnexplainedPumpDesk | null>(null);
+  readonly newsOrders = signal<NewsOrderItem[]>([]);
+  readonly newsTab = signal<'decisions' | 'signals' | 'open' | 'history'>('decisions');
+  readonly newsSignals = computed(() => (this.newsDesk()?.activity ?? []).filter(row => row.verdict === 'LONG' || row.verdict === 'SHORT'));
+  readonly newsOpen = computed(() => this.newsOrders().filter(row => row.filledAt && !row.closedAt));
+  readonly newsHistory = computed(() => this.newsOrders().filter(row => !row.filledAt || row.closedAt).slice(0, 20));
+  readonly newsList = computed(() => (this.newsTab() === 'signals' ? this.newsSignals() : this.newsRows()));
   readonly pumpTab = signal<'open' | 'waiting' | 'history'>('open');
 
   formatUsd(value: number | null | undefined): string {
@@ -217,16 +223,20 @@ export class DashboardPage {
   constructor() {
     void this.loadChart();
     void this.loadNews();
-    const timer = setInterval(() => void this.loadNews(), 15000);
+    void this.loadPump();
+    const timer = setInterval(() => {
+      void this.loadNews();
+      void this.loadPump();
+    }, 15000);
     inject(DestroyRef).onDestroy(() => clearInterval(timer));
   }
 
   pumpPositions(): UnexplainedPumpPosition[] {
-    return this.newsDesk()?.pump?.positions ?? [];
+    return this.pumpDesk()?.positions ?? [];
   }
 
   pumpChecks(): UnexplainedPumpCheck[] {
-    return this.newsDesk()?.pump?.decisions ?? [];
+    return this.pumpDesk()?.decisions ?? [];
   }
 
   pumpOpen(): UnexplainedPumpPosition[] {
@@ -238,7 +248,7 @@ export class DashboardPage {
   }
 
   pumpWaiting(): UnexplainedPumpCheck[] {
-    return pumpWaitingChecks(this.pumpPositions(), this.pumpChecks(), this.newsDesk()?.pump?.lastScanUtc);
+    return pumpWaitingChecks(this.pumpPositions(), this.pumpChecks(), this.pumpDesk()?.lastScanUtc);
   }
 
   pumpResult(row: UnexplainedPumpPosition): string {
@@ -252,8 +262,27 @@ export class DashboardPage {
     return (this.newsDesk()?.activity ?? []).slice(0, 8);
   }
 
+  newsExitLabel(row: NewsOrderItem): string {
+    if (!row.filledAt) {
+      return row.status === 'NOT_SENT' ? 'Not sent' : 'Not filled';
+    }
+    switch (row.exitReason) {
+      case 'stop': return 'Stop loss';
+      case 'take': return 'Take profit';
+      case 'horizon': return 'Time exit';
+      case 'manual': return 'Closed by hand';
+      default: return 'Closed';
+    }
+  }
+
+  newsExitClass(row: NewsOrderItem): string {
+    if (!row.filledAt || row.exitReason === 'stop') return 'badge badge-error';
+    if (row.exitReason === 'take') return 'badge badge-ok';
+    return 'badge badge-stopped';
+  }
+
   pumpScanning(): boolean {
-    return this.newsDesk()?.pump?.enabled === true;
+    return this.pumpDesk()?.enabled === true;
   }
 
   riseLine(card: UnexplainedPumpCheck): string {
@@ -295,9 +324,19 @@ export class DashboardPage {
 
   private async loadNews(): Promise<void> {
     try {
-      this.newsDesk.set(await this.trading.newsDesk());
+      const [desk, orders] = await Promise.all([this.trading.newsDesk(), this.trading.newsOrders().catch(() => this.newsOrders())]);
+      this.newsDesk.set(desk);
+      this.newsOrders.set(orders);
     } catch {
       this.newsDesk.set(this.newsDesk());
+    }
+  }
+
+  private async loadPump(): Promise<void> {
+    try {
+      this.pumpDesk.set(await this.trading.pumpShorts());
+    } catch {
+      this.pumpDesk.set(this.pumpDesk());
     }
   }
 

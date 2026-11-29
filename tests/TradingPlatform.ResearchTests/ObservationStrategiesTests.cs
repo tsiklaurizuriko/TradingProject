@@ -73,6 +73,74 @@ public sealed class ObservationStrategiesTests
     }
 
     [Fact]
+    public void Compression_breakout_skips_a_break_against_the_thirty_day_trend()
+    {
+        var count = 24 * 38;
+        var candles = Series(count, i => i < count - 30 ? (i % 2 == 0 ? 1.0102m : 1 / 1.01m) : (i % 2 == 0 ? 1.0003m : 1 / 1.0003m));
+        var last = count - 1;
+        var high = ObservationStrategies.PriorHigh(candles, last, 168);
+        var low = ObservationStrategies.PriorLow(candles, last, 168);
+        candles[last] = Bar(last, low * 0.97m, low, low * 0.96m, 10_000m);
+
+        ObservationStrategies.CompressionBase(candles, last).Should().Be(SignalType.Sell);
+        var quote = ObservationStrategies.CompressionBreakout(candles, last);
+        quote.Signal.Should().Be(SignalType.NoAction);
+        quote.Reason.Should().Contain("30-day trend");
+
+        candles[last] = Bar(last, high * 1.03m, high * 1.04m, high, 10_000m);
+        ObservationStrategies.CompressionBreakout(candles, last).Signal.Should().Be(SignalType.Buy);
+    }
+
+    [Fact]
+    public void Live_compression_entry_needs_an_uncrowded_count_for_the_same_close()
+    {
+        var candles = Series(24 * 38, i => Quiet(i, 24 * 38 - 30));
+        var last = candles.Count - 1;
+        candles[last] = Bar(last, 104m, 104.2m, 100m, 10_000m);
+        var at = candles[last].CloseTime.AddMilliseconds(1);
+
+        ObservationStrategies.CompressionDecision(candles, false, null, null).Reason.Should().Be(ObservationStrategies.CompressionCrowdNotReady);
+        ObservationStrategies.CompressionDecision(candles, false, null, new CompressionCrowd(at.AddHours(-4), 300, 1))
+            .Reason.Should().Be(ObservationStrategies.CompressionCrowdNotReady);
+        ObservationStrategies.CompressionDecision(candles, false, null, new CompressionCrowd(at, 300, ObservationStrategies.CompressionMaxCrowd))
+            .Signal.Should().Be(SignalType.Buy);
+        ObservationStrategies.CompressionDecision(candles, false, null, new CompressionCrowd(at, 300, ObservationStrategies.CompressionMaxCrowd + 1))
+            .Signal.Should().Be(SignalType.NoAction);
+        ObservationStrategies.CompressionDecision(candles, true, candles[last].CloseTime.AddHours(-72), null)
+            .Signal.Should().Be(SignalType.Exit);
+    }
+
+    [Fact]
+    public void Crowd_worker_counts_only_coins_closed_at_the_decision_and_firing()
+    {
+        var firing = Series(24 * 38, i => Quiet(i, 24 * 38 - 30));
+        var last = firing.Count - 1;
+        firing[last] = Bar(last, 104m, 104.2m, 100m, 10_000m);
+        var quiet = Series(24 * 38, i => Quiet(i, 24 * 38 - 30));
+        var stale = firing.Take(firing.Count - 4).ToList();
+        var at = firing[last].CloseTime.AddMilliseconds(1);
+
+        var crowd = CompressionCrowdWorker.Count(at, [firing, quiet, stale]);
+
+        crowd.Should().Be(new CompressionCrowd(at, 2, 1));
+        CompressionCrowdWorker.DecisionClose(at.AddMinutes(37)).Should().Be(at);
+        CompressionCrowdWorker.DecisionClose(at.AddHours(3).AddMinutes(59)).Should().Be(at);
+    }
+
+    [Fact]
+    public void Crowd_worker_merge_keeps_closed_bars_once_and_caps_history()
+    {
+        var all = Series(ObservationStrategies.HistoryBars + 10, _ => 1.001m);
+        var now = all[^2].CloseTime.AddMinutes(5);
+
+        var merged = CompressionCrowdWorker.Merge(all.Take(ObservationStrategies.HistoryBars).ToList(), all.Skip(ObservationStrategies.HistoryBars - 3).ToList(), now);
+
+        merged.Should().HaveCount(ObservationStrategies.HistoryBars);
+        merged[^1].OpenTime.Should().Be(all[^2].OpenTime);
+        merged.Select(c => c.OpenTime).Should().OnlyHaveUniqueItems().And.BeInAscendingOrder();
+    }
+
+    [Fact]
     public void Shock_fade_sells_a_huge_up_bar_on_a_volume_spike()
     {
         var candles = Series(24 * 38, i => i % 2 == 0 ? 1.002m : 1 / 1.002m);

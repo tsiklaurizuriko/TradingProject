@@ -509,9 +509,18 @@ public static class UnexplainedPumpShort
     /// </summary>
     public const decimal MaxStopPercent = 6.5m;
     public const decimal OrderLeverage = 9m;
-    public const decimal MaxEntryMarginUsdt = 20m;
+    /// <summary>
+    /// Entry margin as a share of futures equity, so the size grows and shrinks with the account. Over two years of replay,
+    /// 7% capped at 100 USDT turned 300 into about 6,800 with a 41% worst drop; fixed 20 USDT ended near 2,000.
+    /// The cap keeps the order small enough for thin pump coins.
+    /// </summary>
+    public const decimal EntryMarginPercent = 7m;
+    public const decimal MaxEntryMarginUsdt = 100m;
     public const decimal RiskPerTradePercent = 8m;
     public const decimal MaxPortfolioRiskPercent = 40m;
+
+    public static decimal EntryMargin(decimal equity) =>
+        equity <= 0m ? 0m : Math.Min(MaxEntryMarginUsdt, Math.Round(equity * EntryMarginPercent / 100m, 2, MidpointRounding.ToZero));
 
     public static decimal StopPercent(decimal entry, decimal pumpHigh, decimal buffer)
     {
@@ -530,6 +539,93 @@ public static class UnexplainedPumpShort
         var distance = StopPercent(entry, pumpHigh, buffer);
         return distance <= 0m ? 0m : Math.Min(distance, MaxStopPercent);
     }
+
+    /// <summary>Room kept between the stop plus buffer and liquidation after a top-up, in percent of entry.</summary>
+    public const decimal TopUpCushionPercent = 0.5m;
+
+    /// <summary>Distance from entry to the Isolated short liquidation, in percent, with <paramref name="extraMargin"/> added to the position.</summary>
+    public static decimal ShortLiquidationPercent(
+        decimal leverage,
+        decimal maintenanceRate,
+        decimal maintenanceAmount,
+        decimal notional,
+        decimal extraMargin = 0m)
+    {
+        if (leverage < 1m || notional <= 0m)
+        {
+            return 0m;
+        }
+
+        var mmr = Math.Clamp(maintenanceRate, 0m, 0.5m);
+        var liquidation = (1m + 1m / leverage + (maintenanceAmount + Math.Max(0m, extraMargin)) / notional) / (1m + mmr);
+        return (liquidation - 1m) * 100m;
+    }
+
+    /// <summary>
+    /// USDT to add to the Isolated short after the fill so the 6.5% stop plus <paramref name="bufferPercent"/> fills before
+    /// liquidation. Leverage and size stay as they are. A 5% maintenance rate leaves only about 5.8% at 9x and needs about
+    /// a fifth of <paramref name="entryMargin"/>. Zero when the stop already fits.
+    /// </summary>
+    public static decimal TopUpMargin(decimal leverage, decimal maintenanceRate, decimal maintenanceAmount, decimal bufferPercent, decimal entryMargin)
+    {
+        if (leverage < 1m || entryMargin <= 0m)
+        {
+            return 0m;
+        }
+
+        var notional = entryMargin * leverage;
+        var needed = MaxStopPercent + bufferPercent;
+        if (ShortLiquidationPercent(leverage, maintenanceRate, maintenanceAmount, notional) > needed)
+        {
+            return 0m;
+        }
+
+        var mmr = Math.Clamp(maintenanceRate, 0m, 0.5m);
+        var target = (needed + TopUpCushionPercent) / 100m;
+        var wallet = notional * ((1m + target) * (1m + mmr) - 1m) - maintenanceAmount;
+        var extra = wallet - notional / leverage;
+        return extra <= 0m ? 0m : Math.Ceiling(extra * 100m) / 100m;
+    }
+
+    /// <summary>
+    /// USDT to add to an open Isolated short so the exchange liquidation stays <paramref name="bufferPercent"/> above
+    /// <paramref name="stopPrice"/>. Funding paid and a higher bracket both pull liquidation down while the short is open.
+    /// Adding margin raises a short's liquidation by one unit per Q·(1 + MMR) USDT. Zero when it is already far enough.
+    /// </summary>
+    public static decimal MarginToHoldStop(
+        decimal liquidationPrice,
+        decimal stopPrice,
+        decimal quantity,
+        decimal maintenanceRate,
+        decimal bufferPercent)
+    {
+        if (liquidationPrice <= 0m || stopPrice <= 0m || quantity <= 0m)
+        {
+            return 0m;
+        }
+
+        if (liquidationPrice > stopPrice * (1m + bufferPercent / 100m))
+        {
+            return 0m;
+        }
+
+        var target = stopPrice * (1m + (bufferPercent + TopUpCushionPercent) / 100m);
+        var extra = (target - liquidationPrice) * quantity * (1m + Math.Clamp(maintenanceRate, 0m, 0.5m));
+        return extra <= 0m ? 0m : Math.Ceiling(extra * 100m) / 100m;
+    }
+
+    /// <summary>
+    /// When the top-up was not accepted, the stop moves inside liquidation so the exchange stop still fills first.
+    /// Never wider than <see cref="MaxStopPercent"/>.
+    /// </summary>
+    public static decimal FallbackStopPercent(decimal liquidationPercent, decimal bufferPercent)
+    {
+        var inside = liquidationPercent - bufferPercent;
+        return inside <= 0m ? 0m : Math.Min(MaxStopPercent, Math.Round(inside, 2, MidpointRounding.ToZero));
+    }
+
+    public static decimal StopPrice(decimal fill, decimal stopPercent) =>
+        fill <= 0m || stopPercent <= 0m ? 0m : fill * (1m + stopPercent / 100m);
 
     /// <summary>Buy stop 6.5% above the fill. Measured from the fill so a fast print cannot open the short through its stop.</summary>
     public static decimal DisasterStopPrice(decimal fill) =>

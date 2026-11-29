@@ -479,8 +479,7 @@ public static class StrategyTemplateKeys
         BtcEma20Ema50Long => ["30m"],
         BinHv45 or FlowZone => ["5m"],
         TripleSupertrend or FAdxSma or SqueezeWatch or FlatRange => ["1h"],
-        TsMomentum285 or DonchianV2 => ["1d"],
-        DonchianBreakout => ["4h"],
+        TsMomentum285 or DonchianV2 or DonchianBreakout => ["1d"],
         _ => ["15m"]
     };
 
@@ -595,10 +594,19 @@ public static class StrategyTemplateKeys
         return id is ImpulseCatch or ObsShockFade;
     }
 
+    public static bool IsCompressionBreakout(string? key) =>
+        string.Equals(Normalize(key), ObsCompressionBreakout, StringComparison.Ordinal);
+
     public static bool IsTopTraderContrarian(string? key) =>
         string.Equals(Normalize(key), ObsTopTraderContrarian, StringComparison.Ordinal);
 
     public static bool IsRefactored(string? key) => IsCanonical(key);
+
+    /// <summary>
+    /// Live trades lock the strategy's ATR stop at entry and trail it on Hold, as the backtest does.
+    /// The daily Donchian edge is in that stop and trail; the book's fixed SL/TP loses it.
+    /// </summary>
+    public static bool LocksStrategyStop(string? key) => CanonicalId(key) == DonchianBreakout;
 
     public static bool IsResearchOnlyFamily(string? key) => IsScalping(key) || IsPriceAction(key) || IsCrossSectionalReversal(key);
 
@@ -1231,7 +1239,7 @@ public static class StrategyTemplates
             },
             StrategyTemplateKeys.DonchianBreakout => shared with
             {
-                Timeframe = "4h",
+                Timeframe = "1d",
                 EntryLookback = 20,
                 ExitLookback = 10,
                 DonchianLength = 20,
@@ -1611,7 +1619,7 @@ public static class StrategyTemplates
         StrategyTemplateKeys.EmaRsiTrend => "EMA 20/50 გადაკვეთა დახურულ სანთელზე. გასვლა საპირისპირო გადაკვეთაზე. პლუს 10%-ზე სტოპი შედის ფასზე გადადის. რისკი 0.5%, სტოპი 5%, ტეიკი 15%, 2x.",
         StrategyTemplateKeys.RsiPullback => "Wilder RSI 14. ლონგი 30-ის ზემოთ გადაკვეთაზე, შორტი 70-ის ქვემოთ. გასვლა RSI 70 ან 30. რისკი 0.5%, სტოპი 3%, ტეიკი 5%, 2x.",
         StrategyTemplateKeys.BollingerReversion => "ზოლიდან შუაში ბრუნდება. რისკი 0.5%, სტოპი 2.5%, ტეიკი 2%, 2x. მოკლე ტეიკი, რადგან საშუალოსკენ ბრუნდება და 4%-ს ხშირად ვერ ასწრებს.",
-        StrategyTemplateKeys.DonchianBreakout => "ბოლო N სანთლის მაღალ/დაბალ ზოლს არღვევს და იმ მიმართულებით შედის. მიზანი — ახალი ექსტრემის გაგრძელება.",
+        StrategyTemplateKeys.DonchianBreakout => "დღიური სანთელი. 30-დღიან მაღალ/დაბალ ზოლს არღვევს EMA100-ის მიმართულებით, ორივე მხარეს. სტოპი 2×ATR, შემდეგ 3×ATR trail მხოლოდ მჭიდროვდება, გასვლა 15-დღიანი ზოლის გარღვევაზე. ტეიკი არ აქვს. რისკი 1%, 2x, 10 კოინამდე ერთად. Backtest 2021–2026, 85 კოინი, 0.5% რისკზე: ექვსივე წელი პლიუსში, drawdown ~8.4%.",
         StrategyTemplateKeys.TurtleTsm => "Systematic trend-following strategy using prior-range breakouts, EMA trend confirmation and ATR-based volatility control.",
         StrategyTemplateKeys.VwapPullbackTrend => "Trend-following pullback strategy using VWAP, EMA structure, RSI confirmation and volatility-aware stops.",
         StrategyTemplateKeys.VolatilityBreakout => "Volatility-compression breakout strategy using Bollinger width, ATR expansion and relative volume.",
@@ -1681,7 +1689,7 @@ public static class StrategyTemplates
         StrategyTemplateKeys.FlatRange =>
             "ფლეტზე ზედა და ქვედა ზღვარი იკეტება. ლონგი ქვედა მეხუთედში, შორტი ზედა მეხუთედში. სტოპი შესვლის ზღვარია, ტეიკ-პროფიტი მოპირდაპირე ზღვარი. ზომა ისე ითვლება, რომ სტოპმა დაგეგმილი რისკი წაიღოს. 24 საათში იხურება. არ არის validated.",
         StrategyTemplateKeys.ObsCompressionBreakout =>
-            "OBSERVATION. 1 საათი, ორივე მხარე. 24 საათის volatility 30 დღისაზე 2-ჯერ დაბალია და დახურვამ წინა 7 დღის მაქსიმუმი (ან მინიმუმი) გაარღვია — შესვლა გარღვევის მხარეს. მხოლოდ 4-საათიან UTC დახურვებზე. 72 საათში იხურება. სტოპი 2.5σ (2–15%), ტეიკი 3R — მხოლოდ ღობეა. Phase 2: BASE ხარჯზე Sharpe +0.07, CONSERVATIVE-ზე −0.17. არ არის validated.",
+            "OBSERVATION. 1 საათი, ორივე მხარე. 24 საათის volatility 30 დღისაზე 2-ჯერ დაბალია და დახურვამ წინა 7 დღის მაქსიმუმი (ან მინიმუმი) გაარღვია — შესვლა გარღვევის მხარეს, მხოლოდ მონეტის 30-დღიანი ტრენდის მიმართულებით და მხოლოდ მაშინ, როცა იმავე დახურვაზე მთელ ბაზარზე ≤ 8 მონეტამ გაარღვია. მხოლოდ 4-საათიან UTC დახურვებზე. 72 საათში იხურება. სტოპი 2.5σ (2–15%), ტეიკი 3R — მხოლოდ ღობეა. compression-study P1: Validation +2.09%/ტრეიდი, OOS +0.64%/ტრეიდი live ხარჯზე (PF 1.15); CONSERVATIVE ხარჯზე OOS −0.26%. მცირე ზომისთვის.",
         StrategyTemplateKeys.ObsShockFade =>
             "OBSERVATION. 1 საათი, ორივე მხარე. სანთლის დიაპაზონი 7-დღიან საშუალოზე 5-ჯერ დიდია და მოცულობა 3-ჯერ — მოძრაობის საწინააღმდეგოდ შესვლა. დიდი სანთლის დიაპაზონი შესვლას არ აჩერებს. 24 საათში იხურება. სტოპი 2.5σ (2–7.5%). 4% მოგების შემდეგ სტოპი შესვლაზე იკეტება და ფასს 8%-ით მიჰყვება. ტეიკი 3R-ზე იწყება და, როცა ფასი მიუახლოვდება, კიდევ 8%-ით წინ გადადის, რომ დიდი მოძრაობა შუა გზაზე არ დაიხუროს. შესვლა მაქს. 20 USDT მარჟა, 10x. Phase 2: event PF 1.12, net Sharpe −0.73. არ არის validated.",
         StrategyTemplateKeys.ObsTopTraderContrarian =>

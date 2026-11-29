@@ -267,6 +267,23 @@ public sealed class BinanceSignedRestClient
         return SendAsync(_futures, HttpMethod.Post, "fapi/v1/leverage", fields, apiKey, apiSecret, cancellationToken);
     }
 
+    /// <summary>type 1 adds USDT to the Isolated position. One-way mode, so positionSide is BOTH.</summary>
+    public Task<JsonElement> AddFuturesIsolatedMarginAsync(
+        string apiKey,
+        string apiSecret,
+        string symbol,
+        decimal amount,
+        CancellationToken cancellationToken)
+    {
+        var fields = new Dictionary<string, string>
+        {
+            ["symbol"] = symbol.ToUpperInvariant(),
+            ["amount"] = decimal.Round(amount, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture),
+            ["type"] = "1"
+        };
+        return SendAsync(_futures, HttpMethod.Post, "fapi/v1/positionMargin", fields, apiKey, apiSecret, cancellationToken);
+    }
+
     public Task<JsonElement> PlaceFuturesConditionalCloseAlgoAsync(
         string apiKey,
         string apiSecret,

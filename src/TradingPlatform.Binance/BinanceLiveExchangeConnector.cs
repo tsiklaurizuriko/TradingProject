@@ -433,6 +433,25 @@ public sealed class BinanceLiveExchangeConnector : IExchangeConnector
         }
     }
 
+    public async Task<bool> AddIsolatedMarginAsync(string symbol, decimal amount, CancellationToken cancellationToken = default)
+    {
+        if (amount <= 0m)
+        {
+            return true;
+        }
+
+        try
+        {
+            var (key, secret) = await RequireKeys(cancellationToken);
+            await _signed.AddFuturesIsolatedMarginAsync(key, secret, symbol, amount, cancellationToken);
+            return true;
+        }
+        catch (DomainException)
+        {
+            return false;
+        }
+    }
+
     public async Task<MaintenanceBracket?> GetMaintenanceBracketAsync(string symbol, decimal notional, CancellationToken cancellationToken = default)
     {
         try

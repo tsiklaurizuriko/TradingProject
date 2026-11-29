@@ -33,6 +33,8 @@ public static class DependencyInjection
         services.AddHostedService<CrossSectionalUniverseWorker>();
         services.AddSingleton<TopTraderRankBook>();
         services.AddHostedService<TopTraderRankWorker>();
+        services.AddSingleton<CompressionCrowdBook>();
+        services.AddHostedService<CompressionCrowdWorker>();
 
         if (configuration.GetValue("Trading:HostBotEngine", true))
         {
