@@ -58,6 +58,26 @@ if (args.Any(a => string.Equals(a, "--pump-short-sweep", StringComparison.Ordina
         decimal.TryParse(Arg(args, "--equity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var equity) ? equity : 300m,
         CancellationToken.None);
 }
+if (args.Any(a => string.Equals(a, "--pump-short-archive", StringComparison.OrdinalIgnoreCase)))
+{
+    var archiveTo = DateTimeOffset.TryParse(Arg(args, "--to"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsedTo)
+        ? parsedTo.ToUniversalTime()
+        : new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
+    var archiveFrom = DateTimeOffset.TryParse(Arg(args, "--from"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var parsedFrom)
+        ? parsedFrom.ToUniversalTime()
+        : archiveTo.AddYears(-2);
+    return await PumpShortReplay.RunArchiveAsync(
+        root,
+        archiveFrom,
+        archiveTo,
+        decimal.TryParse(Arg(args, "--slippage"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var archiveSlip) ? archiveSlip : 0.10m,
+        (Arg(args, "--rises") ?? "1.0,1.5,2.0").Split(',').Select(item => decimal.Parse(item, System.Globalization.CultureInfo.InvariantCulture)).ToList(),
+        decimal.TryParse(Arg(args, "--equity"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var archiveEquity) ? archiveEquity : 300m,
+        ParseInt(args, "--parallel", Math.Max(1, Environment.ProcessorCount / 2)),
+        Arg(args, "--symbol"),
+        CancellationToken.None,
+        Arg(args, "--tune"));
+}
 if (args.Any(a => string.Equals(a, "--pump-short-replay", StringComparison.OrdinalIgnoreCase)))
 {
     return await PumpShortReplay.RunAsync(
@@ -81,7 +101,7 @@ if (args.Any(a => string.Equals(a, "--news-research", StringComparison.OrdinalIg
 if (args.Any(a => string.Equals(a, "--vision-download", StringComparison.OrdinalIgnoreCase)))
 {
     return await TradingPlatform.StrategyResearch.AlphaDiscovery.VisionBulkDownloader.RunAsync(
-        root, Arg(args, "--kinds") ?? "klines,funding", ParseInt(args, "--parallel", 48), CancellationToken.None);
+        root, Arg(args, "--kinds") ?? "klines,funding", ParseInt(args, "--parallel", 48), CancellationToken.None, Arg(args, "--from"), Arg(args, "--to"));
 }
 if (args.Any(a => string.Equals(a, "--compression-study", StringComparison.OrdinalIgnoreCase)))
 {

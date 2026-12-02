@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -52,7 +54,11 @@ internal static class PumpShortReplay
     }
 
     /// <summary>One set of rules for the sweep. The live defaults are 150%, 6.5% and 3 loss re-entries.</summary>
-    private sealed record Variant(string Name, UnexplainedPumpOptions Options, decimal StopPercent, int MaxLossReentries)
+    /// <summary>
+    /// <paramref name="LossPauseMinutes"/> keeps the coin closed this long after a losing short.
+    /// <paramref name="MinListedDays"/> skips coins whose first bar is newer than this.
+    /// </summary>
+    private sealed record Variant(string Name, UnexplainedPumpOptions Options, decimal StopPercent, int MaxLossReentries, int LossPauseMinutes = 0, int MinListedDays = 0)
     {
         public static readonly Variant Live = new("live", new UnexplainedPumpOptions(), UnexplainedPumpShort.MaxStopPercent, UnexplainedPumpShort.MaxLossReentries);
 
@@ -182,6 +188,415 @@ internal static class PumpShortReplay
         return 0;
     }
 
+    /// <summary>
+    /// Replays the live rules on the stored Vision 1-minute archive, so delisted contracts count too. Each coin runs as one
+    /// continuous stream from <paramref name="from"/> to <paramref name="to"/>, the way the live desk sees it, and only
+    /// <see cref="UnexplainedPumpOptions.MinRise"/> differs between variants. Trades and coverage go to artifacts/pump-short-replay/archive.
+    /// </summary>
+    public static async Task<int> RunArchiveAsync(
+        string root,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        decimal slippagePercent,
+        IReadOnlyList<decimal> rises,
+        decimal startEquity,
+        int parallel,
+        string? only,
+        CancellationToken cancellationToken,
+        string? tuneSet = null)
+    {
+        var tune = tuneSet is not null;
+        SlippagePercent = slippagePercent;
+        var vision = Path.Combine(root, "artifacts", "data", "vision");
+        var outDir = Path.Combine(root, "artifacts", "pump-short-replay", "archive", tune ? "tune" : string.Empty);
+        Directory.CreateDirectory(outDir);
+        if (only is not null && only.StartsWith('@'))
+        {
+            only = string.Join(',', File.ReadAllLines(only[1..]));
+        }
+
+        var pick = only?.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var symbols = Directory.EnumerateDirectories(Path.Combine(vision, "2wlisistoria"))
+            .Select(dir => Path.GetFileName(dir)!)
+            .Where(symbol => pick is null || pick.Contains(symbol))
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        var listed = Universe(root).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var brackets = await BracketsAsync(cancellationToken);
+        var catalysts = Catalysts(root);
+        var variants = tune
+            ? TuneVariants(rises[0], tuneSet!)
+            : rises
+                .Select(rise => new Variant(
+                    FormattableString.Invariant($"rise {rise * 100m:0}%"),
+                    new UnexplainedPumpOptions { MinRise = rise },
+                    UnexplainedPumpShort.MaxStopPercent,
+                    UnexplainedPumpShort.MaxLossReentries))
+                .ToList();
+        var screenRise = variants.Min(item => item.Options.MinRise);
+        var pumped = new ConcurrentBag<string>();
+        Console.WriteLine($"Pump short archive replay: {symbols.Count} coins, {from:yyyy-MM-dd} to {to:yyyy-MM-dd}, {string.Join(", ", variants.Select(item => item.Name))}.");
+
+        var trades = variants.Select(_ => new ConcurrentBag<Trade>()).ToArray();
+        var coverage = new ConcurrentBag<(string Symbol, long First, long Last, int Bars, int Gaps)>();
+        var done = 0;
+        var startMs = from.AddDays(-1).ToUnixTimeMilliseconds();
+        var endMs = to.ToUnixTimeMilliseconds();
+        await Parallel.ForEachAsync(symbols, new ParallelOptions { MaxDegreeOfParallelism = parallel, CancellationToken = cancellationToken }, (symbol, _) =>
+        {
+            var bars = ArchiveBars(Path.Combine(vision, "2wlisistoria", symbol), startMs, endMs);
+            if (bars.Count >= 1500)
+            {
+                var gaps = 0;
+                for (var i = 1; i < bars.Count; i++)
+                {
+                    if (bars[i].Open - bars[i - 1].Open != 60_000L)
+                    {
+                        gaps++;
+                    }
+                }
+
+                coverage.Add((symbol, bars[0].Open, bars[^1].Open, bars.Count, gaps));
+                if (MaxDayRise(bars) >= screenRise)
+                {
+                    pumped.Add(symbol);
+                    var listedAt = bars[0].Open > startMs + 86_400_000L ? bars[0].Open : 0L;
+                    var funding = ArchiveFunding(Path.Combine(vision, "funding", symbol));
+                    var fifteen = FifteenMinute(bars);
+                    Parallel.For(0, variants.Count, v =>
+                    {
+                        foreach (var trade in Simulate(symbol, bars, fifteen, funding, [], brackets, catalysts, variants[v], listedAt))
+                        {
+                            if (trade.Entered >= from)
+                            {
+                                trades[v].Add(trade);
+                            }
+                        }
+                    });
+                }
+            }
+
+            var n = Interlocked.Increment(ref done);
+            if (n % 50 == 0)
+            {
+                Console.WriteLine($"  {n}/{symbols.Count} coins replayed.");
+            }
+
+            return ValueTask.CompletedTask;
+        });
+
+        var lists = trades.Select(bag => bag.OrderBy(item => item.Entered).ThenBy(item => item.Coin, StringComparer.Ordinal).ToList()).ToArray();
+        File.WriteAllLines(Path.Combine(outDir, FormattableString.Invariant($"pumped-{screenRise * 100m:0}.txt")), pumped.Order(StringComparer.Ordinal));
+        if (tune)
+        {
+            TuneReport(outDir, variants, lists, from + (to - from) / 2, startEquity);
+            return 0;
+        }
+
+        ArchiveReport(outDir, variants, lists, coverage.OrderBy(item => item.Symbol, StringComparer.Ordinal).ToList(), listed, from, to, startEquity);
+        return 0;
+    }
+
+    /// <summary>The largest 24-hour rise anywhere in the bars, gaps ignored, so it never misses a window the replay can trade.</summary>
+    private static decimal MaxDayRise(List<Bar> bars)
+    {
+        var window = new LinkedList<int>();
+        var best = 0m;
+        for (var i = 0; i < bars.Count; i++)
+        {
+            while (window.Count > 0 && bars[window.Last!.Value].H <= bars[i].H)
+            {
+                window.RemoveLast();
+            }
+
+            window.AddLast(i);
+            var first = Math.Max(0, i - 1439);
+            while (window.First!.Value < first)
+            {
+                window.RemoveFirst();
+            }
+
+            if (bars[first].O > 0m)
+            {
+                best = Math.Max(best, bars[window.First.Value].H / bars[first].O - 1m);
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// "single" changes one live setting at a time. "pause" tries a wait after a losing short, a minimum coin age,
+    /// and their mix with a higher turnover floor and a deeper entry. All at <paramref name="rise"/>.
+    /// </summary>
+    private static List<Variant> TuneVariants(decimal rise, string set)
+    {
+        var result = new List<Variant>();
+        void Add(string name, Action<UnexplainedPumpOptions>? change = null, decimal stop = UnexplainedPumpShort.MaxStopPercent, int reentries = UnexplainedPumpShort.MaxLossReentries, int pause = 0, int age = 0)
+        {
+            var options = new UnexplainedPumpOptions { MinRise = rise };
+            change?.Invoke(options);
+            result.Add(new Variant(name, options, stop, reentries, pause, age));
+        }
+
+        Add("live");
+        if (set == "pause")
+        {
+            foreach (var minutes in new[] { 15, 30, 60, 120, 240 })
+            {
+                Add($"pause {minutes}m", pause: minutes);
+            }
+
+            foreach (var days in new[] { 3, 7, 14, 30 })
+            {
+                Add($"age {days}d", age: days);
+            }
+
+            Add("volume 20M", o => o.MinQuoteVolume = 20_000_000m);
+            Add("volume 20M entry 35%", o => { o.MinQuoteVolume = 20_000_000m; o.ReversalDrop = 0.35m; });
+            Add("volume 20M entry 40%", o => { o.MinQuoteVolume = 20_000_000m; o.ReversalDrop = 0.40m; });
+            foreach (var minutes in new[] { 30, 60, 120 })
+            {
+                Add($"volume 20M pause {minutes}m", o => o.MinQuoteVolume = 20_000_000m, pause: minutes);
+                Add($"vol 20M e35% pause {minutes}m", o => { o.MinQuoteVolume = 20_000_000m; o.ReversalDrop = 0.35m; }, pause: minutes);
+            }
+
+            Add("volume 20M age 14d", o => o.MinQuoteVolume = 20_000_000m, age: 14);
+            return result;
+        }
+
+        Add("reentry 0", reentries: 0);
+        Add("reentry 1", reentries: 1);
+        Add("reentry 2", reentries: 2);
+        Add("entry 25%", o => o.ReversalDrop = 0.25m);
+        Add("entry 35%", o => o.ReversalDrop = 0.35m);
+        Add("entry 40%", o => o.ReversalDrop = 0.40m);
+        Add("max drop 50%", o => o.MaxDropFromHigh = 0.50m);
+        Add("max drop 70%", o => o.MaxDropFromHigh = 0.70m);
+        Add("hold 24h", o => o.MaxHoldHours = 24);
+        Add("hold 72h", o => o.MaxHoldHours = 72);
+        Add("hold 96h", o => o.MaxHoldHours = 96);
+        Add("hold 144h", o => o.MaxHoldHours = 144);
+        Add("trail 25/15 at 25", o => { o.TrailPercent = 25m; o.TightTrailPercent = 15m; o.TightenAfterPercent = 25m; });
+        Add("trail 40/25 at 40", o => { o.TrailPercent = 40m; o.TightTrailPercent = 25m; o.TightenAfterPercent = 40m; });
+        Add("trail 30/25", o => o.TightTrailPercent = 25m);
+        Add("trail 30/15", o => o.TightTrailPercent = 15m);
+        Add("fast trail after 10%", o => o.FastTrailAfterPercent = 10m);
+        Add("fast trail after 30%", o => o.FastTrailAfterPercent = 30m);
+        Add("volume 2M", o => o.MinQuoteVolume = 2_000_000m);
+        Add("volume 10M", o => o.MinQuoteVolume = 10_000_000m);
+        Add("volume 20M", o => o.MinQuoteVolume = 20_000_000m);
+        Add("stop 5%", stop: 5m);
+        Add("stop 8%", stop: 8m);
+        return result;
+    }
+
+    private static void TuneReport(string outDir, List<Variant> variants, List<Trade>[] trades, DateTimeOffset split, decimal startEquity)
+    {
+        var csv = new StringBuilder("variant,trades,win_pct,net,first_year,second_year,profit_factor,worst_trade,dd_fixed_pct,live_final,live_dd_pct\n");
+        var rows = new List<string>();
+        Console.WriteLine();
+        Console.WriteLine($"Net at 20 USDT margin. Years split at {split:yyyy-MM-dd}. Live sizing is {UnexplainedPumpShort.EntryMarginPercent:0}% of equity, max {UnexplainedPumpShort.MaxEntryMarginUsdt:0} USDT, from {startEquity:0}.");
+        Console.WriteLine($"{"variant",-24} {"trades",6} {"win%",5} {"net",8} {"year 1",8} {"year 2",8} {"PF",5} {"worst",7} {"DD%",5} {"live",8} {"liveDD%",7}");
+        for (var v = 0; v < variants.Count; v++)
+        {
+            var list = trades[v];
+            WriteTrades(Path.Combine(outDir, "trades-" + variants[v].Name.Replace(' ', '-').Replace('/', '-').Replace("%", "pct") + ".csv"), list);
+            var wins = list.Count(item => item.Net > 0m);
+            var grossWin = list.Where(item => item.Net > 0m).Sum(item => item.Net);
+            var grossLoss = -list.Where(item => item.Net < 0m).Sum(item => item.Net);
+            var (_, fixedDrawdown) = Compound(list, startEquity, 0m, 0m);
+            var (final, drawdown) = Compound(list, startEquity, UnexplainedPumpShort.EntryMarginPercent / 100m, UnexplainedPumpShort.MaxEntryMarginUsdt);
+            var net = list.Sum(item => item.Net);
+            var first = list.Where(item => item.Entered < split).Sum(item => item.Net);
+            var factor = grossLoss > 0m ? grossWin / grossLoss : 0m;
+            var worst = list.Count > 0 ? list.Min(item => item.Net) : 0m;
+            var winPct = list.Count > 0 ? wins * 100m / list.Count : 0m;
+            csv.AppendLine(FormattableString.Invariant($"\"{variants[v].Name}\",{list.Count},{winPct:0.0},{net:0.00},{first:0.00},{net - first:0.00},{factor:0.00},{worst:0.00},{fixedDrawdown:0.0},{final:0},{drawdown:0.0}"));
+            Console.WriteLine($"{variants[v].Name,-24} {list.Count,6} {winPct,5:0} {net,8:0} {first,8:0} {net - first,8:0} {factor,5:0.00} {worst,7:0.0} {fixedDrawdown,5:0} {final,8:0} {drawdown,7:0.0}");
+        }
+
+        File.WriteAllText(Path.Combine(outDir, "tune.csv"), csv.ToString());
+    }
+
+    /// <summary>Every 1-minute bar in the coin's monthly and daily Vision zips inside [start, end), one bar per minute.</summary>
+    private static List<Bar> ArchiveBars(string dir, long start, long end)
+    {
+        var bars = new List<Bar>(1_100_000);
+        if (!Directory.Exists(dir))
+        {
+            return bars;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(dir, "*.zip").Order(StringComparer.Ordinal))
+        {
+            using var zip = ZipFile.OpenRead(file);
+            foreach (var entry in zip.Entries)
+            {
+                using var reader = new StreamReader(entry.Open());
+                while (reader.ReadLine() is { } line)
+                {
+                    if (line.Length == 0 || !char.IsDigit(line[0]))
+                    {
+                        continue;
+                    }
+
+                    var cells = line.Split(',');
+                    var open = long.Parse(cells[0], CultureInfo.InvariantCulture);
+                    if (open > 100_000_000_000_000L)
+                    {
+                        open /= 1000L;
+                    }
+
+                    if (open < start || open >= end)
+                    {
+                        continue;
+                    }
+
+                    bars.Add(new Bar(
+                        open,
+                        decimal.Parse(cells[1], NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(cells[2], NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(cells[3], NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(cells[4], NumberStyles.Float, CultureInfo.InvariantCulture),
+                        decimal.Parse(cells[7], NumberStyles.Float, CultureInfo.InvariantCulture)));
+                }
+            }
+        }
+
+        bars.Sort((a, b) => a.Open.CompareTo(b.Open));
+        var unique = new List<Bar>(bars.Count);
+        foreach (var bar in bars)
+        {
+            if (unique.Count == 0 || unique[^1].Open != bar.Open)
+            {
+                unique.Add(bar);
+            }
+        }
+
+        return unique;
+    }
+
+    /// <summary>Vision fundingRate rows: calc_time, funding_interval_hours, last_funding_rate.</summary>
+    private static List<(long Time, decimal Rate)> ArchiveFunding(string dir)
+    {
+        var result = new List<(long Time, decimal Rate)>();
+        if (!Directory.Exists(dir))
+        {
+            return result;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(dir, "*.zip"))
+        {
+            using var zip = ZipFile.OpenRead(file);
+            foreach (var entry in zip.Entries)
+            {
+                using var reader = new StreamReader(entry.Open());
+                while (reader.ReadLine() is { } line)
+                {
+                    var cells = line.Split(',');
+                    if (cells.Length < 3 || line.Length == 0 || !char.IsDigit(line[0]))
+                    {
+                        continue;
+                    }
+
+                    result.Add((long.Parse(cells[0], CultureInfo.InvariantCulture), decimal.Parse(cells[^1], NumberStyles.Float, CultureInfo.InvariantCulture)));
+                }
+            }
+        }
+
+        return result.OrderBy(item => item.Time).ToList();
+    }
+
+    private static void ArchiveReport(
+        string outDir,
+        List<Variant> variants,
+        List<Trade>[] trades,
+        List<(string Symbol, long First, long Last, int Bars, int Gaps)> coverage,
+        HashSet<string> listed,
+        DateTimeOffset from,
+        DateTimeOffset to,
+        decimal startEquity)
+    {
+        var coverageCsv = new StringBuilder("coin,first_utc,last_utc,bars,gaps,trading_now\n");
+        foreach (var item in coverage)
+        {
+            coverageCsv.AppendLine(string.Join(',',
+                item.Symbol,
+                DateTimeOffset.FromUnixTimeMilliseconds(item.First).UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                DateTimeOffset.FromUnixTimeMilliseconds(item.Last).UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                item.Bars,
+                item.Gaps,
+                listed.Contains(item.Symbol)));
+        }
+
+        File.WriteAllText(Path.Combine(outDir, "coverage.csv"), coverageCsv.ToString());
+        var split = from + (to - from) / 2;
+        Console.WriteLine();
+        Console.WriteLine($"{coverage.Count} coins with 1-minute data, {coverage.Count(item => !listed.Contains(item.Symbol))} of them no longer trading. Margin 20 USDT per trade at up to 9x.");
+        for (var v = 0; v < variants.Count; v++)
+        {
+            var list = trades[v];
+            var name = variants[v].Name;
+            var file = "trades-" + name.Replace("rise ", string.Empty).Replace("%", "pct") + ".csv";
+            WriteTrades(Path.Combine(outDir, file), list);
+            var (_, fixedDrawdown) = Compound(list, startEquity, 0m, 0m);
+            var (final, drawdown) = Compound(list, startEquity, UnexplainedPumpShort.EntryMarginPercent / 100m, UnexplainedPumpShort.MaxEntryMarginUsdt);
+            Console.WriteLine();
+            Console.WriteLine($"=== {name} ({file}) ===");
+            Summary("All trades", list);
+            Console.WriteLine($"Coins traded: {list.Select(item => item.Coin).Distinct().Count()}. Worst drop at 20 USDT fixed from {startEquity:0}: {fixedDrawdown:0.0}%. "
+                + $"Live sizing ({UnexplainedPumpShort.EntryMarginPercent:0}% of equity, max {UnexplainedPumpShort.MaxEntryMarginUsdt:0} USDT) from {startEquity:0}: {final:0} USDT, worst drop {drawdown:0.0}%.");
+            Summary($"First year (before {split:yyyy-MM-dd})", list.Where(item => item.Entered < split).ToList());
+            Summary("Second year", list.Where(item => item.Entered >= split).ToList());
+            Summary("Coins trading now", list.Where(item => listed.Contains(item.Coin)).ToList());
+            Summary("Coins delisted since", list.Where(item => !listed.Contains(item.Coin)).ToList());
+            Summary("Live model found a catalyst that day", list.Where(item => item.NewsCatalyst).ToList());
+            foreach (var reason in list.GroupBy(item => item.Reason).OrderByDescending(group => group.Count()))
+            {
+                Summary("  exit: " + reason.Key, reason.ToList());
+            }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("By month, net USDT at 20 USDT margin:");
+        Console.WriteLine($"{"month",-8} " + string.Join(' ', variants.Select(item => $"{item.Name + " n",12} {"net",9}")));
+        var months = trades.SelectMany(list => list).Select(item => item.Entered.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture)).Distinct().Order(StringComparer.Ordinal);
+        foreach (var month in months)
+        {
+            Console.WriteLine($"{month,-8} " + string.Join(' ', trades.Select(list =>
+            {
+                var rows = list.Where(item => item.Entered.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture) == month).ToList();
+                return $"{rows.Count,12} {rows.Sum(item => item.Net),9:0.00}";
+            })));
+        }
+    }
+
+    private static void WriteTrades(string path, List<Trade> trades)
+    {
+        var csv = new StringBuilder("coin,entered_utc,closed_utc,entry,exit,rise_pct,leverage,notional,top_up,funding,net_usdt,needs_top_up,news_catalyst,reason\n");
+        foreach (var trade in trades)
+        {
+            csv.AppendLine(string.Join(',',
+                trade.Coin,
+                trade.Entered.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                trade.Closed.UtcDateTime.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+                trade.Entry.ToString("0.########", CultureInfo.InvariantCulture),
+                trade.Exit.ToString("0.########", CultureInfo.InvariantCulture),
+                (trade.Rise * 100m).ToString("0", CultureInfo.InvariantCulture),
+                trade.Leverage.ToString("0", CultureInfo.InvariantCulture),
+                trade.Notional.ToString("0", CultureInfo.InvariantCulture),
+                trade.TopUp.ToString("0.00", CultureInfo.InvariantCulture),
+                trade.Funding.ToString("0.00", CultureInfo.InvariantCulture),
+                trade.Net.ToString("0.00", CultureInfo.InvariantCulture),
+                trade.NeedsTopUp,
+                trade.NewsCatalyst,
+                "\"" + trade.Reason + "\""));
+        }
+
+        File.WriteAllText(path, csv.ToString());
+    }
+
     private static List<Variant> Variants(IReadOnlyList<decimal> rises)
     {
         var result = new List<Variant>();
@@ -298,7 +713,8 @@ internal static class PumpShortReplay
         List<Ticket> tickets,
         IReadOnlyDictionary<string, List<BracketRow>> brackets,
         HashSet<string> catalysts,
-        Variant variant)
+        Variant variant,
+        long listedAt = 0)
     {
         var options = variant.Options;
         var (leverage, rate, amount) = Leverage(symbol, brackets);
@@ -377,6 +793,18 @@ internal static class PumpShortReplay
             var recent = fifteen.GetRange(Math.Max(0, closedFifteen - 97), Math.Min(97, closedFifteen));
             var dump = UnexplainedPumpShort.Reversal(move.PumpHigh, last, recent, options.ReversalDrop, options.MaxDropFromHigh);
             if (!dump.Confirmed || !MaySend(tickets, move.PumpHigh, variant.ReentryOffset))
+            {
+                continue;
+            }
+
+            var minListedDays = variant.MinListedDays > 0 ? variant.MinListedDays : options.MinListedDays;
+            if (minListedDays > 0 && listedAt > 0 && closeAt - listedAt < minListedDays * 86_400_000L)
+            {
+                continue;
+            }
+
+            if (variant.LossPauseMinutes > 0 && tickets.LastOrDefault() is { Closed: true, Net: < 0m } lastLoss
+                && closeAt - lastLoss.ClosedAt < variant.LossPauseMinutes * 60_000L)
             {
                 continue;
             }
@@ -522,7 +950,24 @@ internal static class PumpShortReplay
                 continue;
             }
 
-            var price = bars.LastOrDefault(bar => bar.Open <= time)?.C ?? ticket.Entry;
+            var low = 0;
+            var high = bars.Count - 1;
+            var at = -1;
+            while (low <= high)
+            {
+                var mid = (low + high) / 2;
+                if (bars[mid].Open <= time)
+                {
+                    at = mid;
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid - 1;
+                }
+            }
+
+            var price = at >= 0 ? bars[at].C : ticket.Entry;
             total += rate * ticket.Quantity * price;
         }
 

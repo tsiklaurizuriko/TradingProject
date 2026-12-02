@@ -162,12 +162,24 @@ public sealed class UnexplainedPumpShortTests
     }
 
     [Theory]
-    [InlineData(310, 21.70)]
-    [InlineData(1000, 70)]
+    [InlineData(310, 31.00)]
+    [InlineData(777, 77.70)]
     [InlineData(5000, 100)]
-    public void Entry_margin_is_seven_percent_of_equity_up_to_one_hundred(decimal equity, decimal margin)
+    public void Entry_margin_is_ten_percent_of_equity_up_to_one_hundred(decimal equity, decimal margin)
     {
         UnexplainedPumpShort.EntryMargin(equity).Should().Be(margin);
+    }
+
+    [Fact]
+    public void A_coin_listed_less_than_fourteen_days_ago_is_not_shorted()
+    {
+        var now = new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero);
+
+        UnexplainedPumpShort.ListingBlock(now.AddDays(-5), now, 14).Should().Contain("Listed 5 days ago");
+        UnexplainedPumpShort.ListingBlock(now.AddDays(-14), now, 14).Should().BeNull();
+        UnexplainedPumpShort.ListingBlock(DateTimeOffset.MinValue, now, 14).Should().BeNull();
+        UnexplainedPumpShort.ListingBlock(null, now, 14).Should().NotBeNull();
+        UnexplainedPumpShort.ListingBlock(null, now, 0).Should().BeNull();
     }
 
     [Fact]
@@ -521,6 +533,49 @@ public sealed class UnexplainedPumpShortTests
         var turn = UnexplainedPumpShort.Reversal(high, close, bars, 0.08m, 0.25m);
         turn.Confirmed.Should().BeFalse();
         turn.Reason.Should().Contain("already");
+    }
+
+    [Fact]
+    public void The_pump_stays_valid_until_the_24_hour_base_climbs_through_the_line()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.Zero);
+        var bars = Day(now, openAt: at => at == now.AddHours(-24).AddMinutes(30) || at > now.AddHours(-24).AddMinutes(30) ? 20m : 10m, highAt: at => at == now.AddMinutes(-15) ? 30m : 10m);
+        var until = UnexplainedPumpShort.ValidUntil(bars, 30m, 1.5m, now);
+        until.Should().Be(now.AddMinutes(30));
+    }
+
+    [Fact]
+    public void A_dip_under_the_line_does_not_end_the_pump_when_the_rise_comes_back()
+    {
+        var now = new DateTimeOffset(2026, 12, 1, 1, 0, 0, TimeSpan.Zero);
+        var cheapAgain = now.AddHours(-24).AddMinutes(30);
+        var finalJump = now.AddHours(-24).AddMinutes(45);
+        var bars = Day(
+            now,
+            openAt: at => at == now.AddHours(-24).AddMinutes(15) || at >= finalJump ? 20m : 10m,
+            highAt: at => at == now.AddMinutes(-15) ? 30m : 10m);
+        bars.Single(bar => bar.OpenTime == cheapAgain).Open = 10m;
+        var until = UnexplainedPumpShort.ValidUntil(bars, 30m, 1.5m, now);
+        until.Should().Be(now.AddMinutes(45));
+    }
+
+    [Fact]
+    public void No_bars_leave_the_time_left_unknown()
+    {
+        UnexplainedPumpShort.ValidUntil([], 30m, 1.5m, Start).Should().BeNull();
+    }
+
+    private static List<MarketCandle> Day(DateTimeOffset now, Func<DateTimeOffset, decimal> openAt, Func<DateTimeOffset, decimal> highAt)
+    {
+        var bars = new List<MarketCandle>();
+        for (var at = now.AddHours(-24); at < now; at = at.AddMinutes(15))
+        {
+            var open = openAt(at);
+            var high = Math.Max(highAt(at), open);
+            bars.Add(Candle(at, high, Math.Min(open, high), open));
+        }
+
+        return bars;
     }
 
     private static UnexplainedPumpDecision Decide(PumpMove? move, bool stalled, PumpNewsVerdict news) =>

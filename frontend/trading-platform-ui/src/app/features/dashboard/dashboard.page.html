@@ -197,20 +197,22 @@
                 <th class="num">Price</th>
                 <th class="num">High</th>
                 <th>Why it is waiting</th>
+                <th>Time left</th>
                 <th>Seen</th>
               </tr>
             </thead>
             <tbody>
               @if (!pumpWaiting().length) {
-                <tr><td colspan="6" class="tiny">No coin is waiting for a short.</td></tr>
+                <tr><td colspan="7" class="tiny">No coin is waiting for a short.</td></tr>
               }
               @for (row of pumpWaiting(); track row.coin) {
                 <tr>
                   <td><strong>{{ row.coin }}</strong></td>
                   <td><span class="badge badge-paused">{{ orderLabel(row.orderState) }}</span></td>
-                  <td class="num">{{ row.entry ? price(row.entry) : '—' }}</td>
-                  <td class="num">{{ row.pumpHigh ? price(row.pumpHigh) : '—' }}</td>
+                  <td class="num">{{ price(row.entry) }}</td>
+                  <td class="num">{{ price(row.pumpHigh) }}</td>
                   <td class="pump-detail">{{ riseLine(row) }}. {{ row.reason }}</td>
+                  <td class="nowrap">{{ timeLeft(row.validUntil) }}</td>
                   <td>{{ when(row.at) }}</td>
                 </tr>
               }

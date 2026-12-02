@@ -24,8 +24,14 @@ public static class DatabaseInitializer
                 logger,
                 cancellationToken);
             await ApplyCanonicalStrategiesAsync(db, logger, cancellationToken);
-            if (environment.IsDevelopment())
+            var freshDatabase = !await db.Users.IgnoreQueryFilters().AnyAsync(cancellationToken);
+            if (environment.IsDevelopment() || freshDatabase)
             {
+                if (freshDatabase)
+                {
+                    logger.LogInformation("No users exist. Seeding roles, admin, risk books and the strategy catalog.");
+                }
+
                 var seeder = scope.ServiceProvider.GetRequiredService<DatabaseSeeder>();
                 await seeder.SeedAsync(cancellationToken);
                 await ApplyCanonicalStrategiesAsync(db, logger, cancellationToken);

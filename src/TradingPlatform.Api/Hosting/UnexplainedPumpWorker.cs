@@ -18,7 +18,7 @@ using TradingPlatform.Trading;
 namespace TradingPlatform.Api.Hosting;
 
 /// <summary>
-/// Scans USD-M perps for a 150% rise in the last 24 hours. The headline batch goes to the model once.
+/// Scans USD-M perps for a 150% rise in the last 24 hours. Coins listed under 14 days ago are skipped. The headline batch goes to the model once.
 /// No real cause, and price 30% to 60% off that high, is a short. The short follows the low, closes when the drop turns up,
 /// and is closed after 48 hours either way. After a win the coin waits until that rise falls back under the pump line;
 /// after a loss it may be shorted again in the same pump. A stop in the first 15 minutes, with no move in favor, leaves the high open for one more short.
@@ -39,6 +39,9 @@ public sealed class UnexplainedPumpWorker : BackgroundService
     private readonly INewsLanguageModel _model;
     private readonly ILogger<UnexplainedPumpWorker> _logger;
     private readonly Dictionary<string, (DateTimeOffset At, PumpNewsBundle Bundle)> _bundles = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>First futures bar per coin. <see cref="DateTimeOffset.MinValue"/> means older than the window of <c>Days</c> it was read with.</summary>
+    private readonly Dictionary<string, (DateTimeOffset At, int Days)> _listedAt = new(StringComparer.OrdinalIgnoreCase);
     private int _modelCallsThisCycle;
 
     public UnexplainedPumpWorker(
@@ -269,6 +272,53 @@ public sealed class UnexplainedPumpWorker : BackgroundService
         return cache.Current;
     }
 
+    /// <summary>
+    /// The coin's first hourly bar when it is newer than <paramref name="minListedDays"/> plus a day, otherwise
+    /// <see cref="DateTimeOffset.MinValue"/>. Null when Binance returned nothing, and that is asked again next cycle.
+    /// A first bar does not move, so a read answer is kept.
+    /// </summary>
+    private async Task<DateTimeOffset?> ListedAtAsync(
+        IPublicMarketDataClient market,
+        string symbol,
+        int minListedDays,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        if (minListedDays <= 0)
+        {
+            return DateTimeOffset.MinValue;
+        }
+
+        if (_listedAt.TryGetValue(symbol, out var known) && (known.Days >= minListedDays || known.At != DateTimeOffset.MinValue))
+        {
+            return known.At;
+        }
+
+        var start = now.AddDays(-(minListedDays + 1));
+        IReadOnlyList<MarketCandle> bars;
+        try
+        {
+            // Ending a few hours back keeps this a one-off read instead of a live kline subscription. A coin listed
+            // since then returns nothing and waits like any unreadable one.
+            bars = await market.GetClosedKlinesRangeAsync(symbol, Timeframe.OneHour, start, now.AddHours(-3), (minListedDays + 2) * 24, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "UnexplainedPump {Symbol} listing date could not be read.", symbol);
+            return null;
+        }
+
+        if (bars.Count == 0)
+        {
+            return null;
+        }
+
+        var first = bars.Min(bar => bar.OpenTime);
+        var listedAt = first <= start.AddHours(1) ? DateTimeOffset.MinValue : first;
+        _listedAt[symbol] = (listedAt, minListedDays);
+        return listedAt;
+    }
+
     private async Task ConsiderAsync(
         MarketScanRow row,
         IPublicMarketDataClient market,
@@ -293,6 +343,24 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
+        var young = UnexplainedPumpShort.ListingBlock(await ListedAtAsync(market, symbol, pump.MinListedDays, now, cancellationToken), now, pump.MinListedDays);
+        if (young is not null)
+        {
+            checks.Add(new UnexplainedPumpCheckRow
+            {
+                At = now,
+                Coin = symbol,
+                Signal = UnexplainedPumpSignals.NoTrade,
+                Reason = young,
+                Rise = move.Rise,
+                DaySpan = move.DaySpan,
+                PumpHigh = move.PumpHigh,
+                Entry = row.LastPrice
+            });
+            _logger.LogInformation("UnexplainedPump {Symbol} NO_TRADE {Reason}", symbol, young);
+            return;
+        }
+
         var bars = await market.GetClosedKlinesAsync(symbol, Timeframe.FifteenMinutes, 97, cancellationToken);
         var dump = UnexplainedPumpShort.Reversal(move.PumpHigh, row.LastPrice, bars, pump.ReversalDrop, pump.MaxDropFromHigh);
         var news = await NewsAsync(http, symbol, row.Contract.BaseAsset, events, move, book, now, cancellationToken);
@@ -307,7 +375,8 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             Rise = decision.Rise,
             DaySpan = decision.DaySpan,
             PumpHigh = decision.PumpHigh,
-            Entry = decision.EntryPrice
+            Entry = decision.EntryPrice,
+            ValidUntil = UnexplainedPumpShort.ValidUntil(bars, move.PumpHigh, pump.MinRise, now)
         };
         checks.Add(check);
         _logger.LogInformation("UnexplainedPump {Symbol} {Signal} {Reason}", symbol, decision.Signal, decision.Reason);
@@ -466,7 +535,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
-        // 7% of equity as margin at 9x, at most 100 USDT. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
+        // 10% of equity as margin at 9x, at most 100 USDT. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
         var profile = Copy(source, stopPercent, 80m, UnexplainedPumpShort.OrderLeverage);
         profile.RiskPerTradePercent = UnexplainedPumpShort.RiskPerTradePercent;
         profile.MaxPortfolioRiskPercent = UnexplainedPumpShort.MaxPortfolioRiskPercent;

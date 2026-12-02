@@ -7,6 +7,7 @@ import {
   pnlClass,
   pumpClosedPositions,
   pumpOpenPositions,
+  pumpTimeLeft,
   pumpWaitingChecks,
   signedMoney,
 } from '../../core/trading/trading.models';
@@ -88,9 +89,9 @@ type PumpTab = 'open' | 'waiting' | 'history' | 'checks';
             }
             @case ('waiting') {
               <table class="data-table">
-                <thead><tr><th>Coin</th><th>Status</th><th class="num">Price</th><th class="num">High</th><th class="num">Under high</th><th>Why it is waiting</th><th>Seen</th></tr></thead>
+                <thead><tr><th>Coin</th><th>Status</th><th class="num">Price</th><th class="num">High</th><th class="num">Under high</th><th>Why it is waiting</th><th>Time left</th><th>Seen</th></tr></thead>
                 <tbody>
-                  @if (!waiting().length) { <tr><td colspan="7" class="tiny">No coin is waiting for a short.</td></tr> }
+                  @if (!waiting().length) { <tr><td colspan="8" class="tiny">No coin is waiting for a short.</td></tr> }
                   @for (row of waiting(); track row.coin) {
                     <tr>
                       <td><strong>{{ base(row.coin) }}</strong></td>
@@ -99,6 +100,7 @@ type PumpTab = 'open' | 'waiting' | 'history' | 'checks';
                       <td class="num">{{ row.pumpHigh ? price(row.pumpHigh) : '—' }}</td>
                       <td class="num">{{ underHigh(row.entry, row.pumpHigh) }}</td>
                       <td class="detail">{{ riseLine(row) }}. {{ row.reason }}</td>
+                      <td class="nowrap">{{ timeLeft(row.validUntil) }}</td>
                       <td class="nowrap">{{ when(row.at) }}</td>
                     </tr>
                   }
@@ -171,6 +173,7 @@ export class PumpShortsPage {
   readonly error = signal<string | null>(null);
   readonly tab = signal<PumpTab>('open');
   readonly pnlClass = pnlClass;
+  readonly timeLeft = pumpTimeLeft;
 
   readonly enabled = computed(() => this.desk()?.enabled === true);
   readonly positions = computed(() => this.desk()?.positions ?? []);

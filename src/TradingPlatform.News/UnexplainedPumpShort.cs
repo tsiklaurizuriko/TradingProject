@@ -105,6 +105,105 @@ public static class UnexplainedPumpShort
         minRise > 0m && TryOneDayRise(high24h, lastPrice, priceChangePercent, out var rise) && rise < minRise;
 
     /// <summary>
+    /// When this pump stops being a short. The coin is valid at <paramref name="now"/>, and it stays valid
+    /// while the rolling 24-hour high is still at least <paramref name="minRise"/> above the price from 24 hours earlier.
+    /// A dip back under the line does not end it if a later bar qualifies again. A new high after
+    /// <paramref name="now"/> is not assumed, so one can keep the coin valid longer than this.
+    /// Null when the bars do not cover the window.
+    /// </summary>
+    public static DateTimeOffset? ValidUntil(
+        IReadOnlyList<MarketCandle> bars,
+        decimal pumpHigh,
+        decimal minRise,
+        DateTimeOffset now)
+    {
+        if (pumpHigh <= 0m || minRise <= 0m || bars is null || bars.Count == 0)
+        {
+            return null;
+        }
+
+        var ordered = bars
+            .Where(bar => bar.Open > 0m && bar.High > 0m && bar.OpenTime > DateTimeOffset.MinValue)
+            .OrderBy(bar => bar.OpenTime)
+            .ToList();
+        if (ordered.Count == 0)
+        {
+            return null;
+        }
+
+        var day = TimeSpan.FromHours(24);
+        // A short history cannot see the price that is about to roll into the window.
+        if (now - ordered[0].OpenTime < TimeSpan.FromHours(23))
+        {
+            return null;
+        }
+        var peak = ordered[0];
+        for (var i = 1; i < ordered.Count; i++)
+        {
+            if (ordered[i].High >= peak.High)
+            {
+                peak = ordered[i];
+            }
+        }
+
+        // A high still printing is not on a closed bar yet, so it leaves the window 24 hours from now.
+        var highPrint = peak.High >= pumpHigh ? peak.OpenTime : now;
+        DateTimeOffset? expires = null;
+        DateTimeOffset? lastSample = null;
+        foreach (var bar in ordered)
+        {
+            var at = bar.OpenTime + day;
+            if (at <= now || at > now + day)
+            {
+                continue;
+            }
+
+            lastSample = at;
+            var high = RollingHigh(ordered, bar.OpenTime, now, pumpHigh, highPrint);
+            if (high <= 0m)
+            {
+                continue;
+            }
+
+            if (high / bar.Open - 1m >= minRise)
+            {
+                expires = null;
+            }
+            else if (expires is null)
+            {
+                expires = at;
+            }
+        }
+
+        return expires ?? lastSample;
+    }
+
+    /// <summary>The high still inside the 24-hour window that opens at <paramref name="windowStart"/>.</summary>
+    private static decimal RollingHigh(
+        List<MarketCandle> ordered,
+        DateTimeOffset windowStart,
+        DateTimeOffset now,
+        decimal pumpHigh,
+        DateTimeOffset highPrint)
+    {
+        var high = highPrint > windowStart ? pumpHigh : 0m;
+        foreach (var bar in ordered)
+        {
+            if (bar.OpenTime <= windowStart || bar.OpenTime > now)
+            {
+                continue;
+            }
+
+            if (bar.High > high)
+            {
+                high = bar.High;
+            }
+        }
+
+        return high;
+    }
+
+    /// <summary>
     /// The turn has started when the high's 15-minute bar is closed and both the last price and that bar's
     /// close sit between <paramref name="minDrop"/> and <paramref name="maxDrop"/> under the high.
     /// Closer than the minimum is still the pump. Farther than the maximum is a drop that already ran.
@@ -401,6 +500,32 @@ public static class UnexplainedPumpShort
         return "pump-" + Convert.ToHexString(hash)[..20].ToLowerInvariant();
     }
 
+    /// <summary>
+    /// Null when the coin is old enough to short. <paramref name="listedAt"/> is its first futures bar; null means it could
+    /// not be read, and the coin waits rather than risk a fresh listing.
+    /// </summary>
+    public static string? ListingBlock(DateTimeOffset? listedAt, DateTimeOffset now, int minListedDays)
+    {
+        if (minListedDays <= 0)
+        {
+            return null;
+        }
+
+        if (listedAt is null)
+        {
+            return "The listing date could not be read. No short.";
+        }
+
+        var age = now - listedAt.Value;
+        if (age >= TimeSpan.FromDays(minListedDays))
+        {
+            return null;
+        }
+
+        return "Listed " + Math.Max(0, (int)age.TotalDays).ToString(CultureInfo.InvariantCulture) + " days ago. Pump shorts wait "
+            + minListedDays.ToString(CultureInfo.InvariantCulture) + " days after a listing.";
+    }
+
     /// <summary>A later pump is a new trade only when its high clears the last shorted high by this much.</summary>
     public const decimal NewPumpHighPercent = 10m;
 
@@ -510,11 +635,11 @@ public static class UnexplainedPumpShort
     public const decimal MaxStopPercent = 6.5m;
     public const decimal OrderLeverage = 9m;
     /// <summary>
-    /// Entry margin as a share of futures equity, so the size grows and shrinks with the account. Over two years of replay,
-    /// 7% capped at 100 USDT turned 300 into about 6,800 with a 41% worst drop; fixed 20 USDT ended near 2,000.
-    /// The cap keeps the order small enough for thin pump coins.
+    /// Entry margin as a share of futures equity, so the size grows and shrinks with the account. Over two years of 1-minute
+    /// replay on every coin, delisted ones included, 10% capped at 100 USDT turned 300 into about 7,600 with a 43% worst drop
+    /// (7% ended near 6,800 with 41%). The cap keeps the order small enough for thin pump coins.
     /// </summary>
-    public const decimal EntryMarginPercent = 7m;
+    public const decimal EntryMarginPercent = 10m;
     public const decimal MaxEntryMarginUsdt = 100m;
     public const decimal RiskPerTradePercent = 8m;
     public const decimal MaxPortfolioRiskPercent = 40m;

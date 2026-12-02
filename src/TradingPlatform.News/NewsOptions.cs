@@ -257,7 +257,14 @@ public sealed class UnexplainedPumpOptions
     /// <summary>1.5 means a 150% rise.</summary>
     public decimal MinRise { get; set; } = 1.5m;
 
-    public decimal MinQuoteVolume { get; set; } = 5_000_000m;
+    /// <summary>24-hour turnover floor in USDT. Over two years, 20M kept the same wins as 5M and dropped thin-coin stops.</summary>
+    public decimal MinQuoteVolume { get; set; } = 20_000_000m;
+
+    /// <summary>
+    /// A coin is not shorted until this many days after its first futures bar. Over two years, shorts in a coin's first
+    /// 14 days lost money in both years and doubled the worst drop.
+    /// </summary>
+    public int MinListedDays { get; set; } = 14;
 
     /// <summary>
     /// The short waits until price and the last closed bar are at least this far under the high. 0.30 means 30%.

@@ -1349,6 +1349,29 @@ export interface UnexplainedPumpCheck {
   quantity: number | null;
   stop: number | null;
   takeProfit: number | null;
+  validUntil?: string | null;
+}
+
+/** Hours and minutes until the rolling 24-hour rise falls under the pump line. */
+export function pumpTimeLeft(validUntil: string | null | undefined, now = Date.now()): string {
+  if (!validUntil) {
+    return '—';
+  }
+  const end = Date.parse(validUntil);
+  if (!Number.isFinite(end)) {
+    return '—';
+  }
+  const left = end - now;
+  if (left <= 0) {
+    return '0m';
+  }
+  const minutes = Math.max(1, Math.floor(left / 60000));
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  if (hours <= 0) {
+    return `${mins}m`;
+  }
+  return mins === 0 ? `${hours}h 0m` : `${hours}h ${mins}m`;
 }
 
 export function pumpOpenPositions(rows: UnexplainedPumpPosition[]): UnexplainedPumpPosition[] {

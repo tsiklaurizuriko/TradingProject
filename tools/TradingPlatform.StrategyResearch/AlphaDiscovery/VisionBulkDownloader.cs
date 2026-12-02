@@ -19,33 +19,49 @@ public static class VisionBulkDownloader
     public static readonly string[] ExcludedBases =
         ["USDC", "FDUSD", "TUSD", "BUSD", "USDP", "DAI", "USDE", "USD1", "RLUSD", "BTCDOM", "DEFI", "ALL", "FOOTBALL", "BLUEBIRD"];
 
-    public static async Task<int> RunAsync(string root, string what, int parallel, CancellationToken ct)
+    /// <summary>
+    /// <paramref name="fromOverride"/> and <paramref name="toOverride"/> replace each kind's own range. Monthly kinds take
+    /// yyyy-MM, daily kinds yyyy-MM-dd. "symbols" refreshes the coin list and exchangeInfo before the other kinds run.
+    /// "klines-1m-daily" fills the current month, which Vision has not packed into a monthly file yet.
+    /// </summary>
+    public static async Task<int> RunAsync(string root, string what, int parallel, CancellationToken ct, string? fromOverride = null, string? toOverride = null)
     {
         var dir = Path.Combine(root, "artifacts", "data", "vision");
-        var symbols = CryptoPerpetuals(dir);
-        Console.WriteLine($"Crypto USDT perpetuals: {symbols.Count}");
         using var http = new HttpClient(new SocketsHttpHandler { MaxConnectionsPerServer = parallel, AutomaticDecompression = DecompressionMethods.None })
         {
-            Timeout = TimeSpan.FromSeconds(60)
+            Timeout = TimeSpan.FromSeconds(120)
         };
 
         var kinds = what.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (kinds.Contains("symbols", StringComparer.Ordinal))
+        {
+            await RefreshSymbolsAsync(http, dir, ct);
+            kinds = kinds.Where(kind => kind != "symbols").ToArray();
+        }
+
+        var symbols = CryptoPerpetuals(dir);
+        Console.WriteLine($"Crypto USDT perpetuals: {symbols.Count}");
         var manifest = new ConcurrentDictionary<string, object>();
         foreach (var kind in kinds)
         {
             var (prefix, local, from, to) = kind switch
             {
                 "klines" => ("data/futures/um/monthly/klines/{0}/1h/", "klines-1h", "2022-01", "2026-09"),
+                "klines-1m" => ("data/futures/um/monthly/klines/{0}/1m/", "2wlisistoria", "2024-11", "2026-11"),
+                "klines-1m-daily" => ("data/futures/um/daily/klines/{0}/1m/{0}-1m-{1}", "2wlisistoria", "2026-12-01", "2026-12-31"),
                 "funding" => ("data/futures/um/monthly/fundingRate/{0}/", "funding", "2022-01", "2026-09"),
                 "metrics" => ("data/futures/um/daily/metrics/{0}/", "metrics", "2024-01-01", "2026-09-30"),
                 _ => throw new ArgumentException($"Unknown kind {kind}.")
             };
+            from = fromOverride ?? from;
+            to = toOverride ?? to;
 
             var sw = Stopwatch.StartNew();
             var keys = new ConcurrentBag<(string Symbol, string Key)>();
+            var shared = new string(from.Zip(to).TakeWhile(pair => pair.First == pair.Second).Select(pair => pair.First).ToArray());
             await Parallel.ForEachAsync(symbols, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(16, parallel), CancellationToken = ct }, async (symbol, token) =>
             {
-                foreach (var key in await ListAsync(http, string.Format(prefix, symbol), token))
+                foreach (var key in await ListAsync(http, string.Format(prefix, symbol, shared), token))
                 {
                     if (!key.EndsWith(".zip", StringComparison.Ordinal))
                     {
@@ -82,7 +98,7 @@ public static class VisionBulkDownloader
                 }
 
                 var n = Interlocked.Increment(ref done);
-                if (n % 5000 == 0)
+                if (n % 2000 == 0)
                 {
                     Console.WriteLine($"  {kind} {n}/{keys.Count} ({fetched} fetched) {sw.Elapsed:hh\\:mm\\:ss}");
                 }
@@ -115,8 +131,8 @@ public static class VisionBulkDownloader
     }
 
     /// <summary>
-    /// Vision symbol list filtered to crypto: exchangeInfo underlyingType COIN, or absent from exchangeInfo
-    /// (delisted before the snapshot, which predates the TradFi listings). ASCII names only.
+    /// Vision symbol list filtered to crypto: underlyingType COIN or PREMARKET in any saved exchangeInfo, or absent from
+    /// all of them (delisted before the first snapshot, which predates the TradFi listings). ASCII names only.
     /// </summary>
     public static List<string> CryptoPerpetuals(string visionDir)
     {
@@ -124,22 +140,79 @@ public static class VisionBulkDownloader
             .Select(s => s.Trim())
             .Where(s => s.Length > 4 && s.All(c => c is >= 'A' and <= 'Z' or >= '0' and <= '9'))
             .ToHashSet(StringComparer.Ordinal);
-        var types = new Dictionary<string, string>(StringComparer.Ordinal);
-        var info = Directory.GetFiles(visionDir, "exchangeInfo-*.json").OrderBy(f => f).LastOrDefault();
-        if (info is not null)
+        var types = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var info in Directory.GetFiles(visionDir, "exchangeInfo-*.json"))
         {
             using var doc = JsonDocument.Parse(File.ReadAllText(info));
             foreach (var s in doc.RootElement.GetProperty("symbols").EnumerateArray())
             {
-                types[s.GetProperty("symbol").GetString()!] = s.TryGetProperty("underlyingType", out var t) ? t.GetString() ?? "" : "";
+                var symbol = s.GetProperty("symbol").GetString()!;
+                if (!types.TryGetValue(symbol, out var seen))
+                {
+                    types[symbol] = seen = new HashSet<string>(StringComparer.Ordinal);
+                }
+
+                seen.Add(s.TryGetProperty("underlyingType", out var t) ? t.GetString() ?? "" : "");
             }
         }
 
+        // Binance reuses delisted tickers for stocks (MDTUSDT), so one crypto snapshot is enough to keep the coin's history.
         return listed
-            .Where(s => !types.TryGetValue(s, out var t) || t == "COIN")
+            .Where(s => !types.TryGetValue(s, out var t) || t.Contains("COIN") || t.Contains("PREMARKET"))
             .Where(s => !ExcludedBases.Contains(s[..^4], StringComparer.Ordinal))
             .OrderBy(s => s, StringComparer.Ordinal)
             .ToList();
+    }
+
+    /// <summary>
+    /// Adds every USDT contract Vision has a daily or monthly kline folder for to symbols-usdt-perp.txt. Names already in
+    /// the file stay, so a contract that later drops out of the bucket is not lost. Today's exchangeInfo is saved beside it.
+    /// </summary>
+    private static async Task RefreshSymbolsAsync(HttpClient http, string dir, CancellationToken ct)
+    {
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "symbols-usdt-perp.txt");
+        var names = File.Exists(path) ? File.ReadAllLines(path).Select(s => s.Trim()).Where(s => s.Length > 0).ToHashSet(StringComparer.Ordinal) : [];
+        var before = names.Count;
+        foreach (var prefix in new[] { "data/futures/um/daily/klines/", "data/futures/um/monthly/klines/" })
+        {
+            foreach (var folder in await ListFoldersAsync(http, prefix, ct))
+            {
+                var name = folder[prefix.Length..].TrimEnd('/');
+                if (name.EndsWith("USDT", StringComparison.Ordinal) && !name.Contains('_'))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        await File.WriteAllLinesAsync(path, names.OrderBy(s => s, StringComparer.Ordinal), ct);
+        var info = await http.GetStringAsync("https://fapi.binance.com/fapi/v1/exchangeInfo", ct);
+        await File.WriteAllTextAsync(Path.Combine(dir, $"exchangeInfo-{DateTime.UtcNow:yyyy-MM-dd}.json"), info, ct);
+        Console.WriteLine($"Vision USDT contracts: {names.Count} ({names.Count - before} new).");
+    }
+
+    private static async Task<List<string>> ListFoldersAsync(HttpClient http, string prefix, CancellationToken ct)
+    {
+        var folders = new List<string>();
+        var marker = "";
+        for (var page = 0; page < 100; page++)
+        {
+            var url = $"{Bucket}?prefix={Uri.EscapeDataString(prefix)}&delimiter=/&marker={Uri.EscapeDataString(marker)}";
+            var doc = XDocument.Parse(await http.GetStringAsync(url, ct));
+            XNamespace ns = doc.Root!.Name.Namespace;
+            var pageFolders = doc.Root.Elements(ns + "CommonPrefixes").Select(c => c.Element(ns + "Prefix")!.Value).ToList();
+            folders.AddRange(pageFolders);
+            var truncated = string.Equals(doc.Root.Element(ns + "IsTruncated")?.Value, "true", StringComparison.OrdinalIgnoreCase);
+            if (!truncated || pageFolders.Count == 0)
+            {
+                break;
+            }
+
+            marker = doc.Root.Element(ns + "NextMarker")?.Value ?? pageFolders[^1];
+        }
+
+        return folders;
     }
 
     private static string? Stamp(string key)

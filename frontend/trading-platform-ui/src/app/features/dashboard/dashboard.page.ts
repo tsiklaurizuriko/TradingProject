@@ -2,7 +2,7 @@ import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { TradingHubService } from '../../core/realtime/trading-hub.service';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, NewsActivityItem, NewsDeskDto, NewsOrderItem, UnexplainedPumpCheck, UnexplainedPumpDesk, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, NewsActivityItem, NewsDeskDto, NewsOrderItem, UnexplainedPumpCheck, UnexplainedPumpDesk, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpTimeLeft, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
 import { TradingChartComponent } from '../../shared/chart/trading-chart';
@@ -39,6 +39,7 @@ export class DashboardPage {
   readonly pct = pct;
   readonly price = price;
   readonly signedMoney = signedMoney;
+  readonly timeLeft = pumpTimeLeft;
   readonly pnlClass = pnlClass;
   readonly timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'];
   readonly Math = Math;

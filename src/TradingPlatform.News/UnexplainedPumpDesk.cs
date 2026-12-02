@@ -39,6 +39,9 @@ public sealed class UnexplainedPumpCheckRow
     public decimal? Quantity { get; set; }
     public decimal? Stop { get; set; }
     public decimal? TakeProfit { get; set; }
+
+    /// <summary>When the rolling 24-hour rise falls under the pump line and stays there. Null when it could not be measured.</summary>
+    public DateTimeOffset? ValidUntil { get; set; }
 }
 
 public static class UnexplainedPumpDeskStore
