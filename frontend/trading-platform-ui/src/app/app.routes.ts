@@ -11,6 +11,7 @@ import { ScannerPage, WatchlistPage } from './features/markets/markets.pages';
 import { BacktestingPage, StrategiesPage } from './features/research/research.pages';
 import { NewsPage } from './features/research/news.page';
 import { PumpShortsPage } from './features/research/pump-shorts.page';
+import { FundingTakePage } from './features/research/funding-take.page';
 import { PerformancePage, PortfolioPage } from './features/account/account.pages';
 import { OrdersPage, PositionsPage, TradesPage, FillsPage } from './features/ledger/ledger.pages';
 import { AdminPage, ExchangesPage, NotificationsPage, RiskPage, SettingsPage } from './features/system/system.pages';
@@ -34,6 +35,7 @@ export const routes: Routes = [
       { path: 'strategies', component: StrategiesPage, data: page('Strategies', '') },
       { path: 'news', component: NewsPage, data: page('News', '') },
       { path: 'pump-shorts', component: PumpShortsPage, data: page('Pump Shorts', '') },
+      { path: 'funding-take', component: FundingTakePage, data: page('Funding Take', '') },
       { path: 'strategy-builder', redirectTo: 'strategies' },
       { path: 'backtesting', component: BacktestingPage, data: page('Backtesting', '') },
       { path: 'performance', component: PerformancePage, data: page('Performance', '') },

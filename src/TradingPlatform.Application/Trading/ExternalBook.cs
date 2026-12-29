@@ -1,18 +1,19 @@
 namespace TradingPlatform.Application.Trading;
 
 /// <summary>
-/// News and pump-short orders are not a bot's position. A bot must not adopt, protect, or close them.
+/// News, pump-short, and funding-take orders are not a bot's position. A bot must not adopt, protect, or close them.
 /// </summary>
 public static class ExternalBook
 {
     public const string StandDown =
-        "This coin is open from news or pump shorts. This bot will not take it.";
+        "This coin is open from news, pump shorts, or funding take. This bot will not take it.";
 
     public const string PumpBook = "Pump Shorts";
     public const string NewsBook = "News";
+    public const string FundingBook = "Funding Take";
 
     public static bool IsExternalSource(string? source) =>
-        source is PumpBook or NewsBook;
+        source is PumpBook or NewsBook or FundingBook;
 
     /// <summary>
     /// The desk that opened the coin. A pump or news client id wins. A held coin with no id still stays out of every bot.
@@ -40,7 +41,17 @@ public static class ExternalBook
         }
 
         var id = latest?.ClientOrderId ?? "";
-        return id.StartsWith("news-", StringComparison.OrdinalIgnoreCase) ? NewsBook : PumpBook;
+        if (id.StartsWith("news-", StringComparison.OrdinalIgnoreCase))
+        {
+            return NewsBook;
+        }
+
+        if (id.StartsWith("fund-", StringComparison.OrdinalIgnoreCase))
+        {
+            return FundingBook;
+        }
+
+        return PumpBook;
     }
 
     /// <summary>
@@ -60,7 +71,8 @@ public static class ExternalBook
     public static bool IsNewsOrPump(string? clientOrderId) =>
         !string.IsNullOrWhiteSpace(clientOrderId)
         && (clientOrderId.StartsWith("news-", StringComparison.OrdinalIgnoreCase)
-            || clientOrderId.StartsWith("pump-", StringComparison.OrdinalIgnoreCase));
+            || clientOrderId.StartsWith("pump-", StringComparison.OrdinalIgnoreCase)
+            || clientOrderId.StartsWith("fund-", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsManual(string? clientOrderId) =>
         !string.IsNullOrWhiteSpace(clientOrderId)

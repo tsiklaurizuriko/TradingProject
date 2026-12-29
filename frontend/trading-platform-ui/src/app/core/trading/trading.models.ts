@@ -419,9 +419,9 @@ export interface PositionDto {
   riskPerTradePercent?: number;
 }
 
-/** Opened by the pump-short or news desk, not by a bot. */
+/** Opened by the pump-short, news, or funding-take desk, not by a bot. */
 export function isExternalPosition(row: PositionDto): boolean {
-  return row.source === 'Pump Shorts' || row.source === 'News';
+  return row.source === 'Pump Shorts' || row.source === 'News' || row.source === 'Funding Take';
 }
 
 export function hasBotId(id: string | null | undefined): boolean {
@@ -1415,6 +1415,74 @@ export interface UnexplainedPumpDesk {
   lastScanUtc: string | null;
   positions: UnexplainedPumpPosition[];
   decisions: UnexplainedPumpCheck[];
+}
+
+export interface FundingTakePosition {
+  coin: string;
+  side: string;
+  entry: number;
+  mark: number | null;
+  fundingRate: number;
+  fundingAt: string;
+  openedAt: string;
+  open: boolean;
+  closeReason: string | null;
+  quantity: number;
+  pnl: number | null;
+  pnlKnown: boolean;
+  stage?: string;
+}
+
+export interface FundingTakeCheck {
+  at: string;
+  coin: string;
+  signal: string;
+  orderState: string;
+  reason: string;
+  fundingRate: number;
+  fundingAt: string | null;
+  entry: number;
+  quantity: number | null;
+}
+
+export interface FundingTakeDesk {
+  enabled: boolean;
+  lastScanUtc: string | null;
+  positions: FundingTakePosition[];
+  decisions: FundingTakeCheck[];
+}
+
+export function fundingOpenPositions(rows: FundingTakePosition[]): FundingTakePosition[] {
+  return rows.filter((row) => row.open);
+}
+
+export function fundingClosedPositions(rows: FundingTakePosition[]): FundingTakePosition[] {
+  return rows.filter((row) => !row.open);
+}
+
+export function fundingWaitingChecks(
+  positions: FundingTakePosition[],
+  checks: FundingTakeCheck[],
+  lastScanUtc?: string | null,
+): FundingTakeCheck[] {
+  const scan = Date.parse(lastScanUtc ?? '');
+  const freshAfter = Number.isFinite(scan) ? scan - 15 * 60 * 1000 : Date.now() - 15 * 60 * 1000;
+  const open = new Set(positions.filter((row) => row.open).map((row) => row.coin.trim().toUpperCase()));
+  const seen = new Set<string>();
+  const waiting: FundingTakeCheck[] = [];
+  const ordered = [...checks].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+  for (const row of ordered) {
+    const coin = row.coin.trim().toUpperCase();
+    if (!coin || open.has(coin) || seen.has(coin) || row.orderState === 'Filled') {
+      continue;
+    }
+    seen.add(coin);
+    if (Date.parse(row.at) < freshAfter) {
+      continue;
+    }
+    waiting.push(row);
+  }
+  return waiting;
 }
 
 export interface ScalpingResearchSummaryDto {

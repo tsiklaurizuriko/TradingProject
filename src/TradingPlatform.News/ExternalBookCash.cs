@@ -5,7 +5,7 @@ using TradingPlatform.Domain.News;
 namespace TradingPlatform.News;
 
 /// <summary>
-/// Closed pump shorts and news trades leave the bot ledger. The account day, month, and today
+/// Closed pump shorts, news trades, and funding-take trades leave the bot ledger. The account day, month, and today
 /// figures still add their realized cash on the close date.
 /// </summary>
 public static class ExternalBookCash
@@ -18,6 +18,7 @@ public static class ExternalBookCash
     {
         var rows = new List<DatedCash>();
         rows.AddRange(Pump(root));
+        rows.AddRange(Funding(root));
         foreach (var trade in news)
         {
             if (trade.ClosedAtUtc is { } closed && trade.RealizedPnL is { } pnl)
@@ -105,6 +106,33 @@ public static class ExternalBookCash
         }
     }
 
+    private static IEnumerable<DatedCash> Funding(string root)
+    {
+        var path = Path.Combine(root, "artifacts", "data", "funding-take", "state.json");
+        if (!File.Exists(path))
+        {
+            yield break;
+        }
+
+        FundingStateFile? book;
+        try
+        {
+            book = JsonSerializer.Deserialize<FundingStateFile>(File.ReadAllText(path), Json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        foreach (var ticket in book?.Tickets ?? [])
+        {
+            if (ticket.Closed && ticket.ClosedAt is { } closed && ticket.RealizedPnl is { } pnl)
+            {
+                yield return new DatedCash(closed, pnl);
+            }
+        }
+    }
+
     private static DateTimeOffset UtcDate(DateTimeOffset now) =>
         new(now.UtcDateTime.Date, TimeSpan.Zero);
 
@@ -116,6 +144,18 @@ public static class ExternalBookCash
     }
 
     private sealed class PumpStateTicket
+    {
+        public bool Closed { get; set; }
+        public DateTimeOffset? ClosedAt { get; set; }
+        public decimal? RealizedPnl { get; set; }
+    }
+
+    private sealed class FundingStateFile
+    {
+        public List<FundingStateTicket> Tickets { get; set; } = [];
+    }
+
+    private sealed class FundingStateTicket
     {
         public bool Closed { get; set; }
         public DateTimeOffset? ClosedAt { get; set; }

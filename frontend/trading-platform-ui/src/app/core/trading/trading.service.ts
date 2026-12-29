@@ -37,6 +37,7 @@ import {
   NewsOrderItem,
   NewsStatsDto,
   UnexplainedPumpDesk,
+  FundingTakeDesk,
   ScalpingCoverageDto,
   ScalpingResearchRunDto,
   PriceActionResearchSummaryDto,
@@ -629,6 +630,10 @@ export class TradingService {
 
   pumpShorts(): Promise<UnexplainedPumpDesk> {
     return firstValueFrom(this.http.get<UnexplainedPumpDesk>(`${environment.apiBaseUrl}/trading/research/pump-shorts`));
+  }
+
+  fundingTake(): Promise<FundingTakeDesk> {
+    return firstValueFrom(this.http.get<FundingTakeDesk>(`${environment.apiBaseUrl}/trading/research/funding-take`));
   }
 
   startNewsTrading(): Promise<unknown> {

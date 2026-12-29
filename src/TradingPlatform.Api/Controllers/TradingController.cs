@@ -94,6 +94,7 @@ public sealed class TradingController : ControllerBase
         {
             ExternalBookOverview.Pump(UnexplainedPumpDeskStore.Read(root)),
             ExternalBookOverview.News(news),
+            ExternalBookOverview.Funding(FundingTakeDeskStore.Read(root)),
         };
         if (performance.StrategyResults is not null)
         {

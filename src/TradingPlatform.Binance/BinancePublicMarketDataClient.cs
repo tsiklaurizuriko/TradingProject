@@ -519,6 +519,36 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         return map.TryGetValue(symbol, out var rate) ? rate : null;
     }
 
+    /// <summary>Sent straight to Binance, not through the in-flight queue, so the caller can time the round trip.</summary>
+    public async Task<DateTimeOffset?> GetServerTimeAsync(CancellationToken cancellationToken = default)
+    {
+        if (!await BinancePublicWeightGate.TryAcquireAsync(1, TimeSpan.FromMilliseconds(500), cancellationToken))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var response = await _futures.GetAsync("fapi/v1/time", cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var json = JsonSerializer.Deserialize<JsonElement>(await response.Content.ReadAsStringAsync(cancellationToken));
+            return json.ValueKind == JsonValueKind.Object
+                   && json.TryGetProperty("serverTime", out var serverEl)
+                   && serverEl.TryGetInt64(out var serverMs)
+                ? DateTimeOffset.FromUnixTimeMilliseconds(serverMs)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Binance server time was not read.");
+            return null;
+        }
+    }
+
     public async Task<decimal> GetLastPriceAsync(string symbol, CancellationToken cancellationToken = default)
     {
         var id = symbol.ToUpperInvariant();
@@ -814,7 +844,15 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
 
             var mark = item.TryGetProperty("markPrice", out var markEl) ? Dec(markEl) : 0m;
             var funding = item.TryGetProperty("lastFundingRate", out var fundEl) ? Dec(fundEl) : 0m;
-            rows.Add(new FuturesPremiumIndex(name, mark, funding));
+            DateTimeOffset? nextFunding = null;
+            if (item.TryGetProperty("nextFundingTime", out var nextEl)
+                && nextEl.TryGetInt64(out var nextMs)
+                && nextMs > 0)
+            {
+                nextFunding = DateTimeOffset.FromUnixTimeMilliseconds(nextMs);
+            }
+
+            rows.Add(new FuturesPremiumIndex(name, mark, funding, nextFunding));
         }
 
         return rows;

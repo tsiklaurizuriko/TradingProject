@@ -4,11 +4,12 @@ using TradingPlatform.Domain.Risk;
 
 namespace TradingPlatform.News;
 
-/// <summary>News and pump shorts are not bots. The risk overview still lists them as their own rows.</summary>
+/// <summary>News, pump shorts, and funding take are not bots. The risk overview still lists them as their own rows.</summary>
 public static class ExternalBookOverview
 {
     public const string NewsName = "News";
     public const string PumpName = "Pump shorts";
+    public const string FundingName = "Funding Take";
 
     public static StrategyResultDto Pump(UnexplainedPumpDeskFile desk)
     {
@@ -24,6 +25,25 @@ public static class ExternalBookOverview
             Round(closed.Sum(row => row.Pnl ?? 0m)),
             Round(rows.Where(row => row.Open && row.PnlKnown).Sum(row => row.Pnl ?? 0m)),
             UnexplainedPumpShort.MaxStopPercent,
+            null,
+            null,
+            true);
+    }
+
+    public static StrategyResultDto Funding(FundingTakeDeskFile desk)
+    {
+        var rows = desk.Positions ?? [];
+        var closed = rows.Where(row => !row.Open && row.Pnl is not null).ToList();
+        var open = rows.Count(row => row.Open);
+        return new StrategyResultDto(
+            FundingName,
+            rows.Count,
+            closed.Count(row => row.Pnl > 0m),
+            closed.Count(row => row.Pnl < 0m),
+            open,
+            Round(closed.Sum(row => row.Pnl ?? 0m)),
+            Round(rows.Where(row => row.Open && row.PnlKnown).Sum(row => row.Pnl ?? 0m)),
+            2m,
             null,
             null,
             true);

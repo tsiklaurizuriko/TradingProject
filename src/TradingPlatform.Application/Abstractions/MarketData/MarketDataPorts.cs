@@ -72,6 +72,10 @@ public interface IPublicMarketDataClient
     /// <summary>Current 8-hour funding rate from the premium index. Null when the symbol is missing.</summary>
     Task<decimal?> GetLastFundingRateAsync(string symbol, CancellationToken cancellationToken = default);
 
+    /// <summary>USD-M server clock (<c>fapi/v1/time</c>). Null when Binance does not answer.</summary>
+    Task<DateTimeOffset?> GetServerTimeAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult<DateTimeOffset?>(null);
+
     /// <summary>
     /// <c>futures/data/openInterestHist</c> rows (<c>sumOpenInterest</c> at <c>timestamp</c>) between start and end.
     /// Binance keeps about 30 days. Empty means unavailable, never zero.

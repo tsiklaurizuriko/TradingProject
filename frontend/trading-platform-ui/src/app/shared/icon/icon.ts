@@ -91,6 +91,9 @@ import { Component, Input } from '@angular/core';
         @case ('trend') {
           <path d="m3 17 6-6 4 4 8-8" /><path d="M14 7h7v7" />
         }
+        @case ('clock') {
+          <circle cx="12" cy="12" r="8" /><path d="M12 8v5l3 2" />
+        }
         @case ('pause') {
           <rect x="6" y="5" width="4" height="14" rx="1" /><rect x="14" y="5" width="4" height="14" rx="1" />
         }

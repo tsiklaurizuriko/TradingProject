@@ -62,6 +62,7 @@ public static class ServiceCollectionExtensions
         services.AddNews(configuration);
         services.AddHostedService<NewsLiveWorker>();
         services.AddHostedService<UnexplainedPumpWorker>();
+        services.AddHostedService<FundingTakeWorker>();
         services.AddBacktesting();
         services.AddBinance(configuration);
         services.AddSingleton<ITradingRealtimePublisher, SignalRTradingRealtimePublisher>();

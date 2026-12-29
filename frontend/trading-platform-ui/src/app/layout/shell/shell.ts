@@ -55,6 +55,7 @@ export class Shell {
         { path: '/strategies', label: 'Strategies', icon: 'layers' },
         { path: '/news', label: 'News', icon: 'news' },
         { path: '/pump-shorts', label: 'Pump Shorts', icon: 'trend' },
+        { path: '/funding-take', label: 'Funding Take', icon: 'clock' },
         { path: '/risk', label: 'Risk Management', icon: 'shield' },
         { path: '/backtesting', label: 'Backtesting', icon: 'flask' },
         { path: '/performance', label: 'Performance', icon: 'chart' },

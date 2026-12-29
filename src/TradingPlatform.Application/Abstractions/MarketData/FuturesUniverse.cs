@@ -55,7 +55,11 @@ public sealed record TradeEligibilityDecision(
 
 public sealed record FuturesBookTicker(string Symbol, decimal Bid, decimal Ask);
 
-public sealed record FuturesPremiumIndex(string Symbol, decimal MarkPrice, decimal LastFundingRate);
+public sealed record FuturesPremiumIndex(
+    string Symbol,
+    decimal MarkPrice,
+    decimal LastFundingRate,
+    DateTimeOffset? NextFundingTime = null);
 
 public interface IFuturesUniverseCatalog
 {

@@ -62,6 +62,8 @@ public sealed class ExternalBookTests
     [InlineData("pump-6c0ed7994e9152937b4d-sl")]
     [InlineData("news-abc123-tp")]
     [InlineData("news-abc123-hz")]
+    [InlineData("fund-6c0ed7994e9152937b4d")]
+    [InlineData("fund-6c0ed7994e9152937b4d-sl")]
     public void News_and_pump_client_ids_are_outside_the_bot_book(string clientOrderId)
     {
         ExternalBook.IsNewsOrPump(clientOrderId).Should().BeTrue();
