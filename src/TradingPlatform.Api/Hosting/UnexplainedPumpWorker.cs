@@ -535,7 +535,7 @@ public sealed class UnexplainedPumpWorker : BackgroundService
             return;
         }
 
-        // 10% of equity as margin at 9x, at most 100 USDT. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
+        // 10% of equity as margin at 9x, at most 500 USDT. The 50% band above the high still closes the short in software; the exchange stop is the 9x cap.
         var profile = Copy(source, stopPercent, 80m, UnexplainedPumpShort.OrderLeverage);
         profile.RiskPerTradePercent = UnexplainedPumpShort.RiskPerTradePercent;
         profile.MaxPortfolioRiskPercent = UnexplainedPumpShort.MaxPortfolioRiskPercent;

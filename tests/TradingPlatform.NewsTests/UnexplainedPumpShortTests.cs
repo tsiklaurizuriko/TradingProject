@@ -164,8 +164,9 @@ public sealed class UnexplainedPumpShortTests
     [Theory]
     [InlineData(310, 31.00)]
     [InlineData(777, 77.70)]
-    [InlineData(5000, 100)]
-    public void Entry_margin_is_ten_percent_of_equity_up_to_one_hundred(decimal equity, decimal margin)
+    [InlineData(5000, 500)]
+    [InlineData(8000, 500)]
+    public void Entry_margin_is_ten_percent_of_equity_up_to_five_hundred(decimal equity, decimal margin)
     {
         UnexplainedPumpShort.EntryMargin(equity).Should().Be(margin);
     }

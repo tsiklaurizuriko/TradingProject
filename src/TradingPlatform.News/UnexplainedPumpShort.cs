@@ -635,12 +635,11 @@ public static class UnexplainedPumpShort
     public const decimal MaxStopPercent = 6.5m;
     public const decimal OrderLeverage = 9m;
     /// <summary>
-    /// Entry margin as a share of futures equity, so the size grows and shrinks with the account. Over two years of 1-minute
-    /// replay on every coin, delisted ones included, 10% capped at 100 USDT turned 300 into about 7,600 with a 43% worst drop
-    /// (7% ended near 6,800 with 41%). The cap keeps the order small enough for thin pump coins.
+    /// Entry margin as a share of futures equity, so the size grows and shrinks with the account.
+    /// The cap keeps the order from growing without bound on thin pump coins.
     /// </summary>
     public const decimal EntryMarginPercent = 10m;
-    public const decimal MaxEntryMarginUsdt = 100m;
+    public const decimal MaxEntryMarginUsdt = 500m;
     public const decimal RiskPerTradePercent = 8m;
     public const decimal MaxPortfolioRiskPercent = 40m;
 
