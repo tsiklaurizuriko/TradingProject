@@ -1,5 +1,5 @@
 import { Injectable, computed, signal } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import { environment } from '../../../environments/environment';
 
@@ -47,8 +47,12 @@ export class AuthService {
         this.persist(session);
         return true;
       })
-      .catch(() => {
-        this.logout();
+      .catch((error: unknown) => {
+        // Only a real rejection ends the session. An API that is down or restarting says nothing about the token.
+        const status = error instanceof HttpErrorResponse ? error.status : 0;
+        if (status >= 400 && status < 500 && status !== 429) {
+          this.logout();
+        }
         return false;
       })
       .finally(() => {

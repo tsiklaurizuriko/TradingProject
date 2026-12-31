@@ -175,6 +175,9 @@ public sealed class NewsTradingDecision : Entity
 
 public sealed class NewsTradeExecution : Entity
 {
+    /// <summary>Saved before the order goes out. It stays until Binance says what the order did.</summary>
+    public const string SendingStatus = "SENDING";
+
     public Guid? NewsTradingDecisionId { get; set; }
     public string EventDedupKey { get; set; } = string.Empty;
     public string Symbol { get; set; } = string.Empty;

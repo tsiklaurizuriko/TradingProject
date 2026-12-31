@@ -1,11 +1,11 @@
-import { Component, computed, effect, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, effect, inject, signal } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { NavigationEnd, Router, RouterLink, RouterLinkActive, RouterOutlet } from '@angular/router';
 import { filter, map } from 'rxjs';
 import { AuthService } from '../../core/auth/auth.service';
 import { TradingHubService } from '../../core/realtime/trading-hub.service';
 import { TradingService } from '../../core/trading/trading.service';
-import { formatClock, modeBadge } from '../../core/trading/trading.models';
+import { buildHealthChecks, formatClock, healthBadge } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { TradingMode, UiStateService } from '../../core/ui/ui-state.service';
 import { IconComponent } from '../../shared/icon/icon';
@@ -35,16 +35,16 @@ export class Shell {
 
   readonly groups = computed(() => [
     {
-      label: 'Overview',
+      label: 'Home',
       items: [
         { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
-        { path: '/trading', label: 'Trading', icon: 'candles' },
         { path: '/bots', label: 'Bots', icon: 'bot' },
       ],
     },
     {
       label: 'Markets',
       items: [
+        { path: '/trading', label: 'Trading', icon: 'candles' },
         { path: '/scanner', label: 'Market Scanner', icon: 'scan' },
         { path: '/watchlist', label: 'Watchlist', icon: 'star' },
       ],
@@ -53,18 +53,15 @@ export class Shell {
       label: 'Analysis',
       items: [
         { path: '/strategies', label: 'Strategies', icon: 'layers' },
-        { path: '/news', label: 'News', icon: 'news' },
-        { path: '/pump-shorts', label: 'Pump Shorts', icon: 'trend' },
-        { path: '/funding-take', label: 'Funding Take', icon: 'clock' },
         { path: '/risk', label: 'Risk Management', icon: 'shield' },
         { path: '/backtesting', label: 'Backtesting', icon: 'flask' },
-        { path: '/performance', label: 'Performance', icon: 'chart' },
       ],
     },
     {
       label: 'Account',
       items: [
         { path: '/portfolio', label: 'Portfolio', icon: 'pie' },
+        { path: '/performance', label: 'Performance', icon: 'chart' },
         { path: '/positions', label: 'Positions', icon: 'positions' },
         { path: '/orders', label: 'Orders', icon: 'orders' },
         { path: '/fills', label: 'Trade History', icon: 'trades' },
@@ -74,7 +71,7 @@ export class Shell {
     {
       label: 'System',
       items: [
-        ...(this.ui.showLiveChrome() ? [{ path: '/exchanges', label: 'Live Connection', icon: 'plug' }] : []),
+        { path: '/exchanges', label: 'Exchange', icon: 'plug' },
         { path: '/notifications', label: 'Notifications', icon: 'bell' },
         { path: '/settings', label: 'Settings', icon: 'settings' },
         { path: '/admin', label: 'Admin', icon: 'admin' },
@@ -98,40 +95,22 @@ export class Shell {
     { initialValue: this.router.url },
   );
 
-  readonly connection = computed(() => {
-    const restOk = !this.trading.error();
-    const hubOk = this.hub.connected();
-    if (!restOk) {
-      return { label: 'Disconnected', tone: 'bad' as const };
-    }
-    if (!hubOk) {
-      return { label: 'Degraded', tone: 'warn' as const };
-    }
-    return { label: 'Connected', tone: 'ok' as const };
-  });
+  readonly systems = computed(() =>
+    buildHealthChecks({
+      health: this.trading.health(),
+      restOk: this.trading.restOk(),
+      restLatencyMs: this.trading.restLatencyMs(),
+      hubConnected: this.hub.connected(),
+      bots: this.trading.overview() ? this.trading.workspaceBots() : null,
+    }),
+  );
 
-  readonly venue = computed(() => {
-    const health = this.trading.health();
-    const name = (health?.venue ?? 'Live').toString();
-    const key = name.toLowerCase();
-    if (key === 'shadow') {
-      return { label: 'SHADOW', cls: modeBadge(name), copy: 'Simulated fills on live prices. No order reaches Binance.' };
-    }
-    if (key === 'testnet') {
-      return { label: 'TESTNET', cls: modeBadge(name), copy: 'Binance futures testnet. No real money.' };
-    }
-    return {
-      label: 'LIVE',
-      cls: modeBadge(name),
-      copy: health?.liveTradingEnabled ? 'Live order submission is enabled' : 'Live order submission is disabled',
-    };
-  });
+  readonly connection = computed(() => healthBadge(this.systems()));
 
-  /** Exchange account or reconciliation is not fresh; new entries are blocked server-side. */
-  readonly dataStale = computed(() => {
-    const health = this.trading.health();
-    return !!health && (health.exchangeReady === false || health.reconciliationReady === false);
-  });
+  /** The compact sidebar only has room for the dot, so the badge carries the details as its title. */
+  readonly healthTitle = computed(() =>
+    [`Health: ${this.connection().label}`, ...this.systems().filter((item) => item.tone !== 'ok').map((item) => `${item.label}: ${item.detail}`)].join('\n'),
+  );
 
   readonly userLabel = computed(() => this.auth.current()?.email ?? 'Administrator');
   private readonly enteredLiveSetupPage = signal(false);
@@ -157,18 +136,37 @@ export class Shell {
         this.enteredLiveSetupPage.set(false);
       }
     });
+    // Without this the poll and the hub keep running on the login page with the old token.
+    inject(DestroyRef).onDestroy(() => {
+      this.destroyed = true;
+      if (this.hubRetry !== null) {
+        clearInterval(this.hubRetry);
+      }
+      this.trading.stopOverviewPoll();
+      void this.hub.disconnect().catch(() => undefined);
+    });
     void this.bootstrap();
   }
 
+  private destroyed = false;
+  private hubRetry: ReturnType<typeof setInterval> | null = null;
+
   private async bootstrap(): Promise<void> {
     await Promise.all([this.trading.refresh(), this.trading.refreshMarkets(), this.trading.refreshHealth(), this.trading.refreshRisk(), this.trading.refreshCatalog(), this.trading.refreshPerformance()]);
+    if (this.destroyed) {
+      return;
+    }
     this.ui.setMode('live', true);
+    this.trading.startOverviewPoll(() => this.hub.connected());
+    // connect() does nothing while a connection is alive or reconnecting by itself.
+    this.hubRetry = setInterval(() => void this.hub.connect().catch(() => undefined), 30_000);
     try {
       await this.hub.connect();
     } catch {
-      this.toast.show('Realtime offline', 'REST data still loads. SignalR hub is not connected.', 'error', 'connection');
+      if (!this.destroyed) {
+        this.toast.show('Realtime offline', 'REST data still loads. SignalR hub is not connected.', 'error', 'connection');
+      }
     }
-    this.trading.startOverviewPoll(() => this.hub.connected());
   }
 
   private routeMeta(): { title: string; subtitle: string } {

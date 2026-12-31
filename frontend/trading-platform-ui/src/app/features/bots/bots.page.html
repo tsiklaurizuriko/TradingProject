@@ -1,4 +1,22 @@
 <div class="bots-page">
+  <app-desk-board [desk]="desk()" (pick)="selectDesk($event)" />
+
+  @if (desk() === 'news') {
+    <app-news-page [embedded]="true" />
+  } @else if (desk() === 'pump') {
+    <app-pump-shorts-page [embedded]="true" />
+  } @else if (desk() === 'funding') {
+    <app-funding-take-page [embedded]="true" />
+  } @else {
+  @if (bookResult(); as result) {
+    <section class="panel bot-result">
+      <div>
+        <span class="tiny">All bots</span>
+        <strong [class]="result.total >= 0 ? 'pnl-pos' : 'pnl-neg'">{{ signedMoney(result.total) }}</strong>
+      </div>
+      <p>Closed {{ signedMoney(result.realized) }} · Open {{ signedMoney(result.unrealized) }}</p>
+    </section>
+  }
   <div class="bots-toolbar">
     <div class="list-sorts">
       <app-sort-btn column="symbol" [query]="list">Coin</app-sort-btn>
@@ -6,9 +24,7 @@
       <app-sort-btn column="pnl" [query]="list">PnL</app-sort-btn>
     </div>
     <div class="bots-toolbar-actions">
-      @if (ui.isLive()) {
-        <a class="tiny" routerLink="/exchanges">API keys →</a>
-      }
+      <a class="tiny" routerLink="/exchanges">API keys →</a>
       @if (createOpen()) {
         <button class="btn ghost" type="button" (click)="closeCreate()">Cancel</button>
       } @else {
@@ -24,7 +40,6 @@
     <section class="create-composer">
       <div class="create-composer-head">
         <strong>New bots</strong>
-        <p>One bot per coin. Orders use the stop and take profit saved on the strategy.</p>
       </div>
       <div class="create-fields">
         <label class="field">
@@ -72,7 +87,7 @@
         }
       </div>
       <div class="btn-row" style="margin-top:12px">
-        <button class="btn accent" type="button" [disabled]="busy || !selectedCount()" (click)="createBots()">
+        <button class="btn accent" type="button" [disabled]="busy() || !selectedCount()" (click)="createBots()">
           Create {{ selectedCount() }} bot{{ selectedCount() === 1 ? '' : 's' }}
         </button>
       </div>
@@ -82,8 +97,7 @@
   @if (bots().length === 0) {
     <section class="panel">
       <div class="empty-state">
-        <strong>No {{ ui.workspace() }} bot yet</strong>
-        <p>Use Create bots to pick coins. The engine will not trade until you press Start on a bot.</p>
+        <strong>{{ trading.overview() ? 'No ' + ui.workspace() + ' bot yet' : trading.restOk() === false ? 'Bots could not be loaded.' : 'Loading bots…' }}</strong>
       </div>
     </section>
   } @else {
@@ -102,20 +116,20 @@
                 type="checkbox"
                 [checked]="groupNotActive(group.bots)"
                 [indeterminate]="groupPartlyNotActive(group.bots)"
-                [disabled]="busy || !isGuid(group.key)"
+                [disabled]="busy() || !isGuid(group.key)"
                 (change)="setGroupNotActive(group, $any($event.target).checked)"
               />
               Not active
             </label>
             <span class="tiny">{{ bookLabel(group.bots[0]) }}</span>
             <span class="tiny" [class.is-live]="runningCount(group.bots) > 0">{{ runningCount(group.bots) }} running</span>
-            <button class="btn accent sm" type="button" title="Start this group only" [disabled]="busy || startableCount(group.bots) === 0" (click)="requestStartGroup(group)">
-              {{ busyGroup === group.key && groupAction === 'start' ? 'Starting…' : 'Start' }}
+            <button class="btn accent sm" type="button" title="Start this group only" [disabled]="busy() || startableCount(group.bots) === 0" (click)="requestStartGroup(group)">
+              {{ busyGroup() === group.key && groupAction() === 'start' ? 'Starting…' : 'Start' }}
             </button>
-            <button class="btn danger sm" type="button" title="Stop this group only" [disabled]="busy || runningCount(group.bots) === 0" (click)="stopGroup(group)">
-              {{ busyGroup === group.key && groupAction === 'stop' ? 'Stopping…' : 'Stop' }}
+            <button class="btn danger sm" type="button" title="Stop this group only" [disabled]="busy() || runningCount(group.bots) === 0" (click)="stopGroup(group)">
+              {{ busyGroup() === group.key && groupAction() === 'stop' ? 'Stopping…' : 'Stop' }}
             </button>
-            <button class="btn ghost sm" type="button" [disabled]="busy" (click)="askDeleteGroup(group.bots)">Delete group</button>
+            <button class="btn ghost sm" type="button" [disabled]="busy()" (click)="askDeleteGroup(group.bots)">Delete group</button>
           </div>
         </div>
         @if (!ui.isCollapsed(groupKey(group.key))) {
@@ -145,12 +159,12 @@
                 <p class="tiny" style="margin:10px 0 0">{{ bot.lastError || 'Idle until you start this coin' }}</p>
                 <div class="bot-actions" (click)="$event.preventDefault(); $event.stopPropagation()">
                   @if (bot.status === 'Running') {
-                    <button class="btn danger" type="button" [disabled]="busy || busyId === bot.id" (click)="stop(bot)">Stop</button>
+                    <button class="btn danger" type="button" [disabled]="busy() || busyIds().has(bot.id)" (click)="stop(bot)">Stop</button>
                   } @else {
-                    <button class="btn" type="button" [class.danger]="ui.isLive()" [disabled]="busy || busyId === bot.id || bot.isNotActive" [title]="bot.isNotActive ? 'Not active. Untick Not active on the group first.' : ''" (click)="start(bot)">Start</button>
+                    <button class="btn danger" type="button" [disabled]="busy() || busyIds().has(bot.id) || bot.isNotActive" [title]="bot.isNotActive ? 'Not active. Untick Not active on the group first.' : ''" (click)="start(bot)">Start</button>
                   }
                   <a class="btn secondary" [routerLink]="['/bots', bot.id]">Details</a>
-                  <button class="btn ghost" type="button" [disabled]="busy" (click)="askDeleteOne(bot)">Delete</button>
+                  <button class="btn ghost" type="button" [disabled]="busy()" (click)="askDeleteOne(bot)">Delete</button>
                 </div>
               </article>
             }
@@ -159,7 +173,8 @@
       </section>
     }
   </div>
-}
+  }
+  }
 </div>
 <app-confirm-modal
   [open]="!!confirmDelete()"
@@ -176,8 +191,8 @@
   [title]="groupStartTitle()"
   [message]="groupStartMessage()"
   [warning]="groupStartWarning()"
-  [confirmLabel]="ui.isLive() ? 'Enable live entries' : 'Start'"
-  [danger]="ui.isLive()"
+  [confirmLabel]="'Start'"
+  [danger]="true"
   (cancel)="cancelStartGroup()"
   (confirm)="confirmStartGroup()"
 />

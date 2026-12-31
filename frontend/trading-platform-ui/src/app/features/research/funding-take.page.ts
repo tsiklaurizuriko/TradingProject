@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { TradingService } from '../../core/trading/trading.service';
 import {
   FundingTakeCheck,
@@ -7,41 +7,51 @@ import {
   fundingClosedPositions,
   fundingOpenPositions,
   fundingWaitingChecks,
+  knownSum,
+  knownSumNote,
+  knownSumUsdt,
   pnlClass,
   pumpTimeLeft,
   signedMoney,
 } from '../../core/trading/trading.models';
+import { deskBase, deskOrderLabel, deskPrice, deskWhen } from '../../shared/desk/desk-format';
+import { startDeskPoll } from '../../shared/desk/desk-poll';
 
 type FundingTab = 'open' | 'waiting' | 'history' | 'checks';
 
 @Component({
   selector: 'app-funding-take-page',
   template: `
-    <header class="page-header">
-      <div>
-        <h1>Funding Take</h1>
-        <p>A coin whose next funding is at least 1% is entered 5 seconds before settlement, on the side that receives the payment. 1 second after settlement one market order of twice the size closes that side and opens the opposite one, which catches the move after funding. The opposite side has a 2% stop on Binance and closes at the market after 5 minutes. 2x leverage, 100 USDT margin. All seconds follow the Binance clock.</p>
-      </div>
-      <div class="header-actions">
-        <span class="badge" [class.badge-running]="enabled()" [class.badge-stopped]="!enabled()">{{ enabled() ? 'Scanning' : 'Off' }}</span>
-        @if (desk()?.lastScanUtc) { <span class="tiny">Last scan {{ when(desk()!.lastScanUtc!) }}</span> }
-      </div>
-    </header>
+    @if (!embedded()) {
+      <header class="page-header">
+        <div>
+          <h1>Collect Funding Bot</h1>
+        </div>
+        <div class="header-actions">
+          <span class="badge" [class.badge-running]="enabled()" [class.badge-stopped]="!enabled()">{{ desk() ? (enabled() ? 'Scanning' : 'Stopped') : error() ? 'Unknown' : 'Loading…' }}</span>
+          @if (desk()?.lastScanUtc) { <span class="tiny">Last scan {{ when(desk()!.lastScanUtc!) }}</span> }
+          <button type="button" class="btn" [class.danger]="enabled()" [disabled]="busy() || !desk()" (click)="toggle()">
+            {{ enabled() ? 'Stop' : 'Start' }}
+          </button>
+        </div>
+      </header>
+    }
 
     @if (error()) {
       <section class="panel">{{ error() }}</section>
-    } @else if (!desk()) {
-      <section class="panel">Loading funding take…</section>
+    }
+    @if (!desk()) {
+      @if (!error()) { <section class="panel">Loading funding take…</section> }
     } @else {
       <section class="kpis">
         <article class="card kpi">
           <span>Open positions</span>
           <strong>{{ open().length }}</strong>
-          <small [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }} unrealized</small>
+          <small [class]="pnlClass(openPnl().value)" [title]="knownSumNote(openPnl())">{{ knownSumUsdt(openPnl()) }} unrealized</small>
         </article>
         <article class="card kpi">
           <span>Realized PnL</span>
-          <strong [class]="pnlClass(closedPnl())">{{ usdt(closedPnl()) }}</strong>
+          <strong [class]="pnlClass(closedPnl().value)" [title]="knownSumNote(closedPnl())">{{ knownSumUsdt(closedPnl()) }}</strong>
           <small>{{ settled().length }} closed with a known result</small>
         </article>
         <article class="card kpi">
@@ -52,7 +62,7 @@ type FundingTab = 'open' | 'waiting' | 'history' | 'checks';
         <article class="card kpi">
           <span>Waiting</span>
           <strong>{{ waiting().length }}</strong>
-          <small>coins with extreme funding</small>
+          <small>waiting</small>
         </article>
       </section>
 
@@ -167,11 +177,17 @@ type FundingTab = 'open' | 'waiting' | 'history' | 'checks';
   `,
 })
 export class FundingTakePage {
+  readonly embedded = input(false);
   private readonly trading = inject(TradingService);
   readonly desk = signal<FundingTakeDesk | null>(null);
   readonly error = signal<string | null>(null);
+  readonly busy = signal(false);
   readonly tab = signal<FundingTab>('waiting');
   readonly pnlClass = pnlClass;
+  readonly knownSumNote = knownSumNote;
+  readonly knownSumUsdt = knownSumUsdt;
+  private loadSeq = 0;
+  private appliedSeq = 0;
   readonly timeLeft = pumpTimeLeft;
 
   readonly enabled = computed(() => this.desk()?.enabled === true);
@@ -182,13 +198,11 @@ export class FundingTakePage {
   readonly waiting = computed(() => fundingWaitingChecks(this.positions(), this.desk()?.decisions ?? [], this.desk()?.lastScanUtc));
   readonly settled = computed(() => this.history().filter(row => row.pnlKnown && row.pnl != null));
   readonly wins = computed(() => this.settled().filter(row => (row.pnl ?? 0) > 0).length);
-  readonly openPnl = computed(() => this.open().reduce((sum, row) => sum + (row.pnlKnown ? row.pnl ?? 0 : 0), 0));
-  readonly closedPnl = computed(() => this.settled().reduce((sum, row) => sum + (row.pnl ?? 0), 0));
+  readonly openPnl = computed(() => knownSum(this.open().map(row => (row.pnlKnown ? row.pnl : null))));
+  readonly closedPnl = computed(() => knownSum(this.history().map(row => (row.pnlKnown ? row.pnl : null))));
 
   constructor() {
-    void this.load();
-    const timer = setInterval(() => void this.load(), 15000);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    startDeskPoll(inject(DestroyRef), () => this.load(), this.trading.desksChanged);
   }
 
   winRate(): string {
@@ -201,10 +215,6 @@ export class FundingTakePage {
       return row.open ? '—' : 'Pending';
     }
     return signedMoney(row.pnl);
-  }
-
-  usdt(value: number): string {
-    return `${signedMoney(value)} USDT`;
   }
 
   rate(value: number | null | undefined): string {
@@ -223,42 +233,59 @@ export class FundingTakePage {
   }
 
   orderLabel(state: string): string {
-    switch (state) {
-      case 'Armed': return 'Prepared';
-      case 'Filled': return 'Order filled';
-      case 'Sent': return 'Order sent';
-      case 'Closed': return 'Position closed';
-      case 'Rejected': return 'Risk rejected';
-      default: return 'No order';
+    if (state === 'Armed') {
+      return 'Prepared';
     }
+    return deskOrderLabel(state);
   }
 
   price(value: number | null | undefined): string {
-    if (value == null || Number.isNaN(value) || value === 0) {
-      return '—';
-    }
-    const digits = value >= 100 ? 2 : value >= 1 ? 4 : 6;
-    return value.toLocaleString(undefined, { maximumFractionDigits: digits });
+    return deskPrice(value);
   }
 
   base(coin: string): string {
-    return coin.replace(/(USDT|USDC)$/i, '') || coin;
+    return deskBase(coin);
   }
 
   when(value: string): string {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return value;
+    return deskWhen(value);
+  }
+
+  async toggle(): Promise<void> {
+    if (this.busy() || !this.desk()) {
+      return;
     }
-    return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      if (this.enabled()) {
+        await this.trading.stopFundingTake();
+      } else {
+        await this.trading.startFundingTake();
+      }
+      await this.load();
+    } catch {
+      this.error.set('Collect Funding Bot could not be changed.');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     try {
-      this.desk.set(await this.trading.fundingTake());
+      const desk = await this.trading.fundingTake();
+      if (seq < this.appliedSeq) {
+        return;
+      }
+      this.appliedSeq = seq;
+      this.desk.set(desk);
       this.error.set(null);
     } catch {
-      this.error.set('Funding Take could not be loaded. The API may be stopped.');
+      if (seq < this.appliedSeq) {
+        return;
+      }
+      this.error.set('Collect Funding Bot could not be loaded. The API may be stopped.');
     }
   }
 }

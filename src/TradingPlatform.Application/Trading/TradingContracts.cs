@@ -61,7 +61,7 @@ public sealed record OrderDto(
     string Source = "Bot",
     decimal? PnL = null,
     decimal? Fee = null,
-    string Mode = "Paper",
+    string Mode = "Live",
     string Kind = "Fill",
     string FeeStatus = "Unknown",
     string? FeeAsset = null);
@@ -78,7 +78,7 @@ public sealed record TradeDto(
     decimal? Fees,
     DateTimeOffset OpenedAt,
     DateTimeOffset? ClosedAt,
-    string Mode = "Paper",
+    string Mode = "Live",
     string Side = "Long",
     string FeeStatus = "Unknown",
     string? FeeAsset = null,
@@ -424,7 +424,10 @@ public sealed record PerformanceDto(
 public interface ITradingQueryService
 {
     Task<PortfolioDto> GetOverviewAsync(CancellationToken cancellationToken = default);
-    Task<PerformanceDto> GetPerformanceAsync(string mode, CancellationToken cancellationToken = default);
+    Task<PerformanceDto> GetPerformanceAsync(
+        string mode,
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<PerformanceTradeRow>? deskCloses = null);
     Task<IReadOnlyList<BotDto>> GetBotsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<OrderDto>> GetOrdersAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PositionDto>> GetPositionsAsync(CancellationToken cancellationToken = default);
@@ -540,8 +543,6 @@ public sealed record ExchangeConnectionDto(
 
 public interface IBotLifecycleService
 {
-    Task<BotDto> StartSamplePaperBotAsync(Guid userId, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<BotDto>> StartTopVolumePaperBotsAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<BotDto> StartSymbolAsync(Guid userId, string symbol, TradingMode mode, Guid? strategyId = null, Guid? riskProfileId = null, CancellationToken cancellationToken = default);
     Task<CreateBotsResult> CreateSymbolBotsAsync(Guid userId, TradingMode mode, Guid strategyId, Guid riskProfileId, IReadOnlyList<string> symbols, CancellationToken cancellationToken = default);
     Task<StartBotsResult> StartAllIdleAsync(Guid userId, TradingMode mode, Guid? preferredStrategyId = null, CancellationToken cancellationToken = default);

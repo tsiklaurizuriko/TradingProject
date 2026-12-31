@@ -1,13 +1,17 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { TradingService } from '../../core/trading/trading.service';
 import {
   NewsActivityItem,
   NewsDeskDto,
   NewsOrderItem,
   NewsStatsDto,
+  knownSum,
+  knownSumNote,
+  knownSumUsdt,
   pnlClass,
   signedMoney,
 } from '../../core/trading/trading.models';
+import { startDeskPoll } from '../../shared/desk/desk-poll';
 
 type NewsTab = 'overview' | 'orders' | 'decisions' | 'feed' | 'sources';
 type VerdictFilter = 'all' | 'signals' | 'skipped';
@@ -42,35 +46,37 @@ const REASONS: Record<string, string> = {
 @Component({
   selector: 'app-news-page',
   template: `
-    <header class="page-header">
-      <div>
-        <h1>News</h1>
-        <p>Every story is read by the AI, checked against the market, and either sent to Binance or skipped with a reason.</p>
-      </div>
-      <div class="header-actions">
-        @if (desk()) {
-          <span class="badge" [class.badge-running]="desk()!.running" [class.badge-stopped]="!desk()!.running">
-            {{ desk()!.running ? 'Running' : 'Stopped' }}
-          </span>
-          <span class="badge" [class.badge-live]="desk()!.mode === 'Live'" [class.badge-stopped]="desk()!.mode !== 'Live'">
-            {{ desk()!.mode === 'Live' ? 'Live orders' : desk()!.mode }}
-          </span>
-        }
-        <button type="button" class="btn" [class.danger]="desk()?.running" (click)="toggle()">
-          {{ desk()?.running ? 'Stop' : 'Start news trading' }}
-        </button>
-      </div>
-    </header>
+    @if (!embedded()) {
+      <header class="page-header">
+        <div>
+          <h1>News Trading Bot</h1>
+        </div>
+        <div class="header-actions">
+          @if (desk()) {
+            <span class="badge" [class.badge-running]="desk()!.running" [class.badge-stopped]="!desk()!.running">
+              {{ desk()!.running ? 'Running' : 'Stopped' }}
+            </span>
+            <span class="badge" [class.badge-running]="desk()!.mode === 'Live'" [class.badge-stopped]="desk()!.mode !== 'Live'">
+              {{ desk()!.mode === 'Live' ? 'Orders' : desk()!.mode }}
+            </span>
+          }
+          <button type="button" class="btn" [class.danger]="desk()?.running" [disabled]="busy() || !desk()" (click)="toggle()">
+            {{ desk()?.running ? 'Stop' : 'Start news trading' }}
+          </button>
+        </div>
+      </header>
+    }
 
     @if (error()) {
       <section class="panel">{{ error() }}</section>
-    } @else if (!desk()) {
-      <section class="panel">Loading news…</section>
+    }
+    @if (!desk()) {
+      @if (!error()) { <section class="panel">Loading news…</section> }
     } @else {
       <nav class="tabs news-nav" role="tablist">
         <button type="button" [class.is-on]="tab() === 'overview'" (click)="tab.set('overview')">Overview</button>
         <button type="button" [class.is-on]="tab() === 'orders'" (click)="tab.set('orders')">
-          Orders <span class="count">{{ orders().length }}</span>
+          Orders <span class="count">{{ ordersLoaded() ? orders().length : '—' }}</span>
         </button>
         <button type="button" [class.is-on]="tab() === 'decisions'" (click)="tab.set('decisions')">
           Decisions <span class="count">{{ decisions().length }}</span>
@@ -99,40 +105,40 @@ const REASONS: Record<string, string> = {
             <article class="card kpi">
               <span>Realized PnL</span>
               <strong [class]="pnlClass(stats()?.realizedPnl)">{{ usdt(stats()?.realizedPnl) }}</strong>
-              <small>{{ (stats()?.wins ?? 0) + (stats()?.losses ?? 0) }} closed trades</small>
+              <small>{{ stats() ? stats()!.wins + stats()!.losses : '—' }} closed trades</small>
             </article>
             <article class="card kpi">
               <span>Open PnL</span>
-              <strong [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }}</strong>
-              <small>{{ openOrders().length }} open {{ openOrders().length === 1 ? 'position' : 'positions' }}</small>
+              <strong [class]="pnlClass(openPnl()?.value)" [title]="knownSumNote(openPnl())">{{ knownSumUsdt(openPnl()) }}</strong>
+              <small>{{ ordersLoaded() ? openOrders().length : '—' }} open {{ openOrders().length === 1 ? 'position' : 'positions' }}</small>
             </article>
             <article class="card kpi">
               <span>Win rate</span>
               <strong>{{ winRate() }}</strong>
-              <small>{{ stats()?.wins ?? 0 }} won · {{ stats()?.losses ?? 0 }} lost</small>
+              <small>{{ stats()?.wins ?? '—' }} won · {{ stats()?.losses ?? '—' }} lost</small>
             </article>
             <article class="card kpi">
               <span>Orders sent</span>
-              <strong>{{ stats()?.orders ?? 0 }}</strong>
-              <small>{{ stats()?.signals ?? 0 }} long or short signals</small>
+              <strong>{{ stats()?.orders ?? '—' }}</strong>
+              <small>{{ stats()?.signals ?? '—' }} long or short signals</small>
             </article>
             <article class="card kpi">
               <span>AI analyzed</span>
-              <strong>{{ stats()?.analyzedOk ?? 0 }}</strong>
-              <small>of {{ stats()?.analyzed ?? 0 }} stories</small>
+              <strong>{{ stats()?.analyzedOk ?? '—' }}</strong>
+              <small>of {{ stats()?.analyzed ?? '—' }} stories</small>
             </article>
             <article class="card kpi">
               <span>Articles read</span>
-              <strong>{{ stats()?.articles ?? 0 }}</strong>
+              <strong>{{ stats()?.articles ?? '—' }}</strong>
               <small>{{ desk()!.universeCount }} coins watched</small>
             </article>
           </section>
 
           <div class="overview-grid">
             <section class="panel">
-              <div class="section-head"><h2>Why no order</h2><span class="tiny">{{ stats()?.decisions ?? 0 }} decisions</span></div>
+              <div class="section-head"><h2>Why no order</h2><span class="tiny">{{ stats()?.decisions ?? '—' }} decisions</span></div>
               @if (!rejections().length) {
-                <p class="tiny">No decision in this period.</p>
+                <p class="tiny">{{ stats() ? 'No decision in this period.' : 'Not loaded yet.' }}</p>
               } @else {
                 <ul class="bars">
                   @for (row of rejections(); track row.reason) {
@@ -154,7 +160,7 @@ const REASONS: Record<string, string> = {
                 <button type="button" class="link" (click)="tab.set('orders')">All orders</button>
               </div>
               @if (!orders().length) {
-                <p class="tiny">No news order has been sent yet. Signals need a confirmed coin-specific story and a market that agrees.</p>
+                <p class="tiny">{{ ordersLoaded() ? 'No news order yet.' : 'Not loaded yet.' }}</p>
               } @else {
                 <ul class="mini-list">
                   @for (row of orders().slice(0, 5); track row.requestedAt + row.coin) {
@@ -192,17 +198,17 @@ const REASONS: Record<string, string> = {
           <section class="kpis three">
             <article class="card kpi">
               <span>Open</span>
-              <strong>{{ openOrders().length }}</strong>
-              <small [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }} unrealized</small>
+              <strong>{{ ordersLoaded() ? openOrders().length : '—' }}</strong>
+              <small [class]="pnlClass(openPnl()?.value)" [title]="knownSumNote(openPnl())">{{ knownSumUsdt(openPnl()) }} unrealized</small>
             </article>
             <article class="card kpi">
               <span>Closed</span>
-              <strong>{{ closedOrders().length }}</strong>
-              <small [class]="pnlClass(closedPnl())">{{ usdt(closedPnl()) }} realized</small>
+              <strong>{{ ordersLoaded() ? closedOrders().length : '—' }}</strong>
+              <small [class]="pnlClass(closedPnl()?.value)" [title]="knownSumNote(closedPnl())">{{ knownSumUsdt(closedPnl()) }} realized</small>
             </article>
             <article class="card kpi">
               <span>Not filled</span>
-              <strong>{{ unfilledOrders().length }}</strong>
+              <strong>{{ ordersLoaded() ? unfilledOrders().length : '—' }}</strong>
               <small>rejected or not sent by Binance</small>
             </article>
           </section>
@@ -219,7 +225,7 @@ const REASONS: Record<string, string> = {
                 </thead>
                 <tbody>
                   @if (!openOrders().length) {
-                    <tr><td colspan="10" class="tiny">No news position is open.</td></tr>
+                    <tr><td colspan="10" class="tiny">{{ ordersLoaded() ? 'No news position is open.' : 'Not loaded yet.' }}</td></tr>
                   }
                   @for (row of openOrders(); track row.requestedAt + row.coin) {
                     <tr>
@@ -254,7 +260,7 @@ const REASONS: Record<string, string> = {
                 </thead>
                 <tbody>
                   @if (!historyOrders().length) {
-                    <tr><td colspan="10" class="tiny">No news order has closed or been rejected yet.</td></tr>
+                    <tr><td colspan="10" class="tiny">{{ ordersLoaded() ? 'No news order has closed or been rejected yet.' : 'Not loaded yet.' }}</td></tr>
                   }
                   @for (row of historyOrders(); track row.requestedAt + row.coin) {
                     <tr>
@@ -345,7 +351,7 @@ const REASONS: Record<string, string> = {
 
         @case ('feed') {
           <section class="panel">
-            <div class="section-head"><h2>Latest stories</h2><span class="tiny">What came in from the sources, and what the AI made of it.</span></div>
+            <div class="section-head"><h2>Latest stories</h2></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead>
@@ -476,10 +482,15 @@ const REASONS: Record<string, string> = {
   `,
 })
 export class NewsPage {
+  readonly embedded = input(false);
   private readonly trading = inject(TradingService);
   readonly desk = signal<NewsDeskDto | null>(null);
   readonly stats = signal<NewsStatsDto | null>(null);
   readonly orders = signal<NewsOrderItem[]>([]);
+  readonly ordersLoaded = signal(false);
+  readonly busy = signal(false);
+  private loadSeq = 0;
+  private appliedSeq = 0;
   readonly activity = signal<NewsActivityItem[] | null>(null);
   readonly error = signal<string | null>(null);
   readonly tab = signal<NewsTab>('overview');
@@ -489,6 +500,8 @@ export class NewsPage {
   readonly coinFilter = signal('');
   readonly pageSize = signal(30);
   readonly pnlClass = pnlClass;
+  readonly knownSumNote = knownSumNote;
+  readonly knownSumUsdt = knownSumUsdt;
 
   readonly decisions = computed(() => this.activity() ?? this.desk()?.activity ?? []);
   readonly feed = computed(() => this.desk()?.items ?? []);
@@ -498,8 +511,8 @@ export class NewsPage {
   readonly closedOrders = computed(() => this.orders().filter(row => row.filledAt && row.closedAt));
   readonly unfilledOrders = computed(() => this.orders().filter(row => !row.filledAt));
   readonly historyOrders = computed(() => this.orders().filter(row => !row.filledAt || row.closedAt));
-  readonly openPnl = computed(() => this.openOrders().reduce((sum, row) => sum + (row.unrealizedPnl ?? 0), 0));
-  readonly closedPnl = computed(() => this.closedOrders().reduce((sum, row) => sum + (row.realizedPnl ?? 0), 0));
+  readonly openPnl = computed(() => this.ordersLoaded() ? knownSum(this.openOrders().map(row => row.unrealizedPnl)) : null);
+  readonly closedPnl = computed(() => this.ordersLoaded() ? knownSum(this.closedOrders().map(row => row.realizedPnl)) : null);
 
   readonly rejections = computed(() => {
     const rows = this.stats()?.rejections ?? [];
@@ -533,12 +546,12 @@ export class NewsPage {
   readonly visibleDecisions = computed(() => this.filteredDecisions().slice(0, this.pageSize()));
 
   constructor() {
-    void this.load();
-    setInterval(() => void this.load(), 15000);
+    startDeskPoll(inject(DestroyRef), () => this.load(), this.trading.desksChanged);
   }
 
   setDays(days: number): void {
     this.days.set(days);
+    this.stats.set(null);
     void this.loadStats();
   }
 
@@ -652,6 +665,10 @@ export class NewsPage {
   }
 
   async toggle(): Promise<void> {
+    if (this.busy() || !this.desk()) {
+      return;
+    }
+    this.busy.set(true);
     this.error.set(null);
     try {
       if (this.desk()?.running) {
@@ -662,14 +679,25 @@ export class NewsPage {
       await this.load();
     } catch {
       this.error.set('News trading could not be changed. Restart the API so the database migration is applied.');
+    } finally {
+      this.busy.set(false);
     }
   }
 
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     try {
-      this.desk.set(await this.trading.newsDesk());
+      const desk = await this.trading.newsDesk();
+      if (seq < this.appliedSeq) {
+        return;
+      }
+      this.appliedSeq = seq;
+      this.desk.set(desk);
       this.error.set(null);
     } catch {
+      if (seq < this.appliedSeq) {
+        return;
+      }
       this.error.set('News status could not be loaded. The API may be stopped, or the news tables are not migrated yet.');
       return;
     }
@@ -677,18 +705,23 @@ export class NewsPage {
   }
 
   private async loadStats(): Promise<void> {
+    const days = this.days();
     try {
-      this.stats.set(await this.trading.newsStats(this.days()));
+      const stats = await this.trading.newsStats(days);
+      if (days === this.days()) {
+        this.stats.set(stats);
+      }
     } catch {
-      this.stats.set(null);
+      // Keep the last known figures of this period.
     }
   }
 
   private async loadOrders(): Promise<void> {
     try {
       this.orders.set(await this.trading.newsOrders());
+      this.ordersLoaded.set(true);
     } catch {
-      this.orders.set([]);
+      // Keep the last known orders.
     }
   }
 
@@ -696,7 +729,7 @@ export class NewsPage {
     try {
       this.activity.set(await this.trading.newsActivity(300));
     } catch {
-      this.activity.set(null);
+      // Keep the last known decisions.
     }
   }
 }

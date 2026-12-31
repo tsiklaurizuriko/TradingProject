@@ -5,6 +5,7 @@
     <AssemblyName>TradingPlatform.StrategyResearch</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TradingPlatform.Binance\TradingPlatform.Binance.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.Research\TradingPlatform.Research.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.News\TradingPlatform.News.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.Backtesting\TradingPlatform.Backtesting.csproj" />

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using TradingPlatform.Binance;
 using TradingPlatform.Domain.Market;
 using TradingPlatform.News;
 
@@ -328,7 +329,7 @@ internal static class NewsEventStudyRunner
         var now = DateTimeOffset.UtcNow;
         while (cursor < end)
         {
-            using var response = await http.GetAsync($"fapi/v1/klines?symbol={symbol}&interval={frame}&startTime={cursor}&endTime={end}&limit=1500", cancellationToken);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, $"fapi/v1/klines?symbol={symbol}&interval={frame}&startTime={cursor}&endTime={end}&limit=1500", cancellationToken);
             response.EnsureSuccessStatusCode();
             using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
             var page = document.RootElement.EnumerateArray().ToList();

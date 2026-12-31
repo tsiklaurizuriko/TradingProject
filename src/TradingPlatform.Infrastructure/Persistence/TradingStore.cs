@@ -104,7 +104,11 @@ public sealed class TradingStore : ITradingStore
                     || order.Status == OrderStatus.Submitted
                     || order.Status == OrderStatus.PartiallyFilled
                     || order.Status == OrderStatus.Uncertain))
-            .Select(order => new StrategyEntryClaim(order.Symbol, order.BotId, false, order.CreatedAt))
+            .Select(order => new StrategyEntryClaim(
+                order.Symbol,
+                order.BotId,
+                false,
+                order.ExchangeTimestamp ?? order.SubmittedAt ?? order.CreatedAt))
             .ToListAsync(cancellationToken);
         if (symbols.Length == 0)
         {
@@ -114,15 +118,77 @@ public sealed class TradingStore : ITradingStore
         var filled = await _db.Orders.AsNoTracking()
             .Where(order => order.Mode == TradingMode.Live
                 && order.Type == OrderType.Market
-                && order.Status == OrderStatus.Filled
+                // An order that filled in part and then expired or was cancelled still opened the position.
+                && (order.Status == OrderStatus.Filled
+                    || (order.FilledQuantity > 0m
+                        && (order.Status == OrderStatus.Expired || order.Status == OrderStatus.Cancelled)))
                 && order.ClientOrderId.StartsWith("L")
                 && symbols.Contains(order.Symbol))
-            .Select(order => new StrategyEntryClaim(order.Symbol, order.BotId, true, order.CreatedAt))
+            .Select(order => new StrategyEntryClaim(
+                order.Symbol,
+                order.BotId,
+                true,
+                order.ExchangeTimestamp ?? order.SubmittedAt ?? order.CreatedAt))
             .ToListAsync(cancellationToken);
+        var lastClose = await LastCloseBySymbolAsync(symbols, cancellationToken);
         var latest = filled
+            .Where(claim =>
+            {
+                var key = claim.Symbol.Trim().ToUpperInvariant();
+                return !lastClose.TryGetValue(key, out var closed) || claim.CreatedAt > closed;
+            })
             .GroupBy(order => order.Symbol, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(order => order.CreatedAt).First());
         return working.Concat(latest).ToList();
+    }
+
+    private async Task<Dictionary<string, DateTimeOffset>> LastCloseBySymbolAsync(
+        IReadOnlyCollection<string> symbols,
+        CancellationToken cancellationToken)
+    {
+        var lastClose = new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase);
+        // A row retired while another row still holds the coin was a duplicate. The coin itself did not close.
+        var closedPositions = await _db.Positions.AsNoTracking()
+            .Where(position => position.ClosedAt != null
+                && symbols.Contains(position.Symbol)
+                && !_db.Positions.Any(held => held.Symbol == position.Symbol
+                    && held.ClosedAt == null
+                    && held.Quantity > 0m
+                    && held.OpenedAt <= position.ClosedAt))
+            .Select(position => new { position.Symbol, position.ClosedAt })
+            .ToListAsync(cancellationToken);
+        foreach (var row in closedPositions)
+        {
+            RememberClose(lastClose, row.Symbol, row.ClosedAt);
+        }
+
+        var closedTrades = await _db.Trades.AsNoTracking()
+            .Where(trade => trade.ClosedAt != null && symbols.Contains(trade.Symbol))
+            .Select(trade => new { trade.Symbol, trade.ClosedAt })
+            .ToListAsync(cancellationToken);
+        foreach (var row in closedTrades)
+        {
+            RememberClose(lastClose, row.Symbol, row.ClosedAt);
+        }
+
+        return lastClose;
+    }
+
+    private static void RememberClose(
+        IDictionary<string, DateTimeOffset> lastClose,
+        string symbol,
+        DateTimeOffset? closedAt)
+    {
+        if (closedAt is not { } at || string.IsNullOrWhiteSpace(symbol))
+        {
+            return;
+        }
+
+        var key = symbol.Trim().ToUpperInvariant();
+        if (!lastClose.TryGetValue(key, out var previous) || at > previous)
+        {
+            lastClose[key] = at;
+        }
     }
 
     public async Task<IReadOnlyList<ExternalBook.OutsideMark>> GetOutsideBookMarksAsync(
@@ -144,8 +210,11 @@ public sealed class TradingStore : ITradingStore
             .Where(order => order.Mode == TradingMode.Live
                 && order.CreatedAt >= since
                 && symbols.Contains(order.Symbol)
+                // A refused order opened nothing, so it cannot take the coin from the bot that holds it.
+                && !((order.Status == OrderStatus.Rejected || order.Status == OrderStatus.Failed) && order.FilledQuantity == 0m)
                 && (order.ClientOrderId.StartsWith("news-")
                     || order.ClientOrderId.StartsWith("pump-")
+                    || order.ClientOrderId.StartsWith("fund-")
                     || (order.Status == OrderStatus.Filled
                         && (order.Type == OrderType.Market || order.Type == OrderType.Limit)
                         && (order.ClientOrderId.StartsWith("ios_")
@@ -155,7 +224,13 @@ public sealed class TradingStore : ITradingStore
                     || (order.Type == OrderType.Market
                         && order.Status == OrderStatus.Filled
                         && order.ClientOrderId.StartsWith("L"))))
-            .Select(order => new { order.Symbol, order.ClientOrderId, order.CreatedAt, order.Side })
+            .Select(order => new
+            {
+                order.Symbol,
+                order.ClientOrderId,
+                At = order.ExchangeTimestamp ?? order.SubmittedAt ?? order.CreatedAt,
+                order.Side
+            })
             .ToListAsync(cancellationToken);
         return rows
             .Select(order =>
@@ -164,7 +239,7 @@ public sealed class TradingStore : ITradingStore
                 var manual = ExternalBook.IsManual(order.ClientOrderId);
                 return new ExternalBook.OutsideMark(
                     order.Symbol,
-                    order.CreatedAt,
+                    order.At,
                     !outside && !manual,
                     order.ClientOrderId,
                     order.Side.ToString(),
@@ -195,9 +270,6 @@ public sealed class TradingStore : ITradingStore
 
     public Task<Bot?> GetBotAsync(Guid botId, CancellationToken cancellationToken = default) =>
         BotsWithGraph().FirstOrDefaultAsync(b => b.Id == botId, cancellationToken);
-
-    public Task<Bot?> FindPaperBotBySymbolAsync(Guid userId, string symbol, CancellationToken cancellationToken = default) =>
-        FindBotBySymbolAsync(userId, symbol, TradingMode.Paper, null, null, cancellationToken);
 
     public Task<Bot?> FindBotBySymbolAsync(
         Guid userId,
@@ -315,30 +387,6 @@ public sealed class TradingStore : ITradingStore
 
     public async Task AddRiskProfileAsync(RiskProfile risk, CancellationToken cancellationToken = default) =>
         await _db.RiskProfiles.AddAsync(risk, cancellationToken);
-
-    public async Task<ExchangeAccount> GetOrCreatePaperAccountAsync(Guid userId, CancellationToken cancellationToken = default)
-    {
-        var account = await _db.ExchangeAccounts
-            .FirstOrDefaultAsync(a => a.UserId == userId && a.Name == "Paper Simulator", cancellationToken);
-        if (account is not null)
-        {
-            return account;
-        }
-
-        account = new ExchangeAccount
-        {
-            UserId = userId,
-            Name = "Paper Simulator",
-            Exchange = ExchangeType.BinanceSpot,
-            IsTestnet = false,
-            LiveEnabled = false,
-            CanTrade = true,
-            ApiKeyFingerprint = "paper"
-        };
-        await _db.ExchangeAccounts.AddAsync(account, cancellationToken);
-        await _db.SaveChangesAsync(cancellationToken);
-        return account;
-    }
 
     public async Task<Symbol> UpsertSymbolAsync(
         string name,
@@ -871,9 +919,6 @@ public sealed class TradingStore : ITradingStore
         return balance;
     }
 
-    public async Task<IReadOnlyList<Balance>> GetPaperBalancesAsync(CancellationToken cancellationToken = default) =>
-        await _db.Balances.Where(b => b.Mode == TradingMode.Paper).ToListAsync(cancellationToken);
-
     public async Task<IReadOnlyList<Order>> GetRecentOrdersAsync(int take, CancellationToken cancellationToken = default) =>
         await _db.Orders
             .AsNoTracking()
@@ -934,25 +979,6 @@ public sealed class TradingStore : ITradingStore
             bot.Status = BotStatus.Stopped;
             bot.StoppedAt = now;
             bot.LastError = reason;
-        }
-    }
-
-    public async Task SoftDeletePaperBotsNotInAsync(
-        Guid userId,
-        IReadOnlyCollection<string> keepSymbols,
-        CancellationToken cancellationToken = default)
-    {
-        var keep = keepSymbols.ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var extras = await _db.Bots
-            .Where(b => b.UserId == userId && b.Mode == TradingMode.Paper)
-            .ToListAsync(cancellationToken);
-        var now = DateTimeOffset.UtcNow;
-        foreach (var bot in extras.Where(b => !keep.Contains(b.Symbol)))
-        {
-            bot.Status = BotStatus.Stopped;
-            bot.StoppedAt = now;
-            bot.DeletedAt = now;
-            bot.LastError = "Removed from the market-cap universe.";
         }
     }
 

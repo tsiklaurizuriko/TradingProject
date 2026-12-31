@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using TradingPlatform.Binance;
 
 namespace TradingPlatform.StrategyResearch;
 
@@ -457,7 +458,7 @@ internal static class FlatRangeStudy
     {
         for (var attempt = 0; attempt < 5; attempt++)
         {
-            var response = await http.GetAsync(url, cancellationToken);
+            var response = await BinanceHttpTransport.PublicGetAsync(http, url, cancellationToken);
             if (response.IsSuccessStatusCode) return response;
             var status = (int)response.StatusCode;
             var retryAfter = response.Headers.RetryAfter?.Delta;
@@ -639,7 +640,7 @@ internal static class FlatRangeStudy
 
     private static async Task<Bar?> Fetch(HttpClient http, string symbol)
     {
-        using var response = await http.GetAsync($"fapi/v1/klines?symbol={Uri.EscapeDataString(symbol)}&interval=1h&limit=220");
+        using var response = await BinanceHttpTransport.PublicGetAsync(http, $"fapi/v1/klines?symbol={Uri.EscapeDataString(symbol)}&interval=1h&limit=220");
         if (!response.IsSuccessStatusCode)
         {
             return null;

@@ -16,7 +16,7 @@ import { MarketWatchlistComponent } from '../../shared/market/market-watchlist';
             <div class="tiny">{{ ui.selectedSymbol() }}</div>
             <div class="price-line">
               <strong>{{ price(quote()?.price) }}</strong>
-              <span [class]="pnlClass(change())">{{ pct(change()) }}</span>
+              <span [class]="pnlClass(change())">{{ change() === null ? '—' : pct(change()) }}</span>
             </div>
           </div>
           <div class="tf-group">
@@ -47,12 +47,12 @@ export class TradingPage {
   readonly pnlClass = pnlClass;
   readonly timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'];
   readonly quote = computed(() => this.trading.markets().find((m) => m.symbol === this.ui.selectedSymbol()) ?? this.trading.tickers().find((t) => t.symbol === this.ui.selectedSymbol()));
-  change(): number {
+  change(): number | null {
     const q = this.quote();
     if (q && 'changePercent24h' in q && typeof q.changePercent24h === 'number') {
       return q.changePercent24h;
     }
-    return 0;
+    return null;
   }
   constructor() {
     void this.trading.loadKlines(this.ui.selectedSymbol(), this.ui.timeframe());

@@ -48,6 +48,7 @@ public static class DependencyInjection
         services.AddScoped<IExchangeCredentialStore, ExchangeCredentialStore>();
         services.AddScoped<DatabaseSeeder>();
         services.AddScoped<ITradingStore, TradingStore>();
+        services.AddScoped<NewsDatabase>();
         services.AddSingleton<IScalpingResearchQuery, ScalpingResearchQuery>();
         services.AddSingleton<IPriceActionResearchQuery, PriceActionResearchQuery>();
         services.AddSingleton<IWorkerLease>(sp => new PostgresWorkerLease(

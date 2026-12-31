@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text.Json;
+using TradingPlatform.Binance;
 
 namespace TradingPlatform.StrategyResearch;
 
@@ -142,7 +143,7 @@ internal static class PumpRideHoldoutRunner
     {
         for (var attempt = 0; attempt < 4; attempt++)
         {
-            using var response = await http.GetAsync(url, cancellationToken);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, url, cancellationToken);
             if (response.IsSuccessStatusCode)
             {
                 var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken);

@@ -36,12 +36,22 @@ public sealed class ExceptionHandlingMiddleware
             _logger.LogWarning(ex, "Domain error {ErrorCode}", ex.Code);
             await WriteAsync(context, MapStatus(ex.Code), ex.Code, ex.Message, ex.Details);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
         {
             if (!context.Response.HasStarted)
             {
                 context.Response.StatusCode = 499;
             }
+        }
+        catch (OperationCanceledException ex)
+        {
+            _logger.LogWarning(ex, "Request timed out");
+            await WriteAsync(
+                context,
+                HttpStatusCode.ServiceUnavailable,
+                ErrorCodes.ExchangeUnavailable,
+                "The request timed out. Try again.",
+                null);
         }
         catch (DbUpdateConcurrencyException ex)
         {

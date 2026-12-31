@@ -26,7 +26,9 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
       return from(auth.refresh()).pipe(
         switchMap((ok) => {
           if (!ok) {
-            void router.navigateByUrl('/login');
+            if (!auth.isAuthenticated()) {
+              void router.navigateByUrl('/login');
+            }
             return throwError(() => error);
           }
           return next(withToken(req));

@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { TradingService } from '../../core/trading/trading.service';
 import { botStatus, formatTime, money, modeBadge, notionalUsdt, price, qty, signedMoney } from '../../core/trading/trading.models';
@@ -28,7 +28,7 @@ import { ConfirmModalComponent, StatusBadgeComponent } from '../../shared/ui/ui-
       </header>
       @if (!trading.belongsToWorkspace(bot)) {
         <section class="panel" style="border-color:rgba(255,61,87,.45)">
-          <p>This is a {{ bot.mode }} bot. Switch the header to {{ bot.mode }} to operate it. Current workspace is {{ ui.workspace() }}.</p>
+          <p>This bot is stored as {{ bot.mode }}. Only current bots can be operated.</p>
         </section>
       }
       <section class="dash-grid">
@@ -46,15 +46,12 @@ import { ConfirmModalComponent, StatusBadgeComponent } from '../../shared/ui/ui-
             <p>TP {{ pos.takeProfitPercent ? pos.takeProfitPercent + '%' : '—' }} @ {{ pos.takeProfitPrice ? price(pos.takeProfitPrice) : '—' }}</p>
             <p>Planned Risk {{ pos.initialRiskUsdt ? money(pos.initialRiskUsdt) : '—' }} ({{ pos.riskPerTradePercent ? pos.riskPerTradePercent + '%' : '—' }})</p>
             <p>Liquidation {{ pos.liquidationPrice ? price(pos.liquidationPrice) : '—' }}</p>
-            <p class="tiny">Planned Risk is not Isolated Margin and not Notional.</p>
             <p [class]="pos.unrealizedPnL >= 0 ? 'pnl-pos' : 'pnl-neg'">Unrealized {{ signedMoney(pos.unrealizedPnL) }}</p>
           } @else {
-            <p class="muted">No open position. Bots are monitoring this market.</p>
+            <p class="muted">No open position.</p>
           }
           <h2 style="margin-top:16px">Risk</h2>
-          <p class="tiny">{{ strategyBook() }} An open position keeps the stop written at fill.</p>
-          <h2 style="margin-top:16px">Strategy parameters</h2>
-          <p class="tiny">SL/TP come from the strategy risk on this bot.</p>
+          <p class="tiny">{{ strategyBook() }}</p>
         </section>
       </section>
       <section class="mid-grid">
@@ -100,12 +97,12 @@ import { ConfirmModalComponent, StatusBadgeComponent } from '../../shared/ui/ui-
         </article>
         <article class="panel">
           <h2>Logs</h2>
-          <p class="tiny">{{ bot.lastError || 'Engine notes appear here when a cycle is skipped or blocked.' }}</p>
+          <p class="tiny">{{ bot.lastError || '—' }}</p>
           <p class="tiny">Started {{ formatTime(bot.startedAt) }}</p>
         </article>
       </section>
     } @else {
-      <section class="panel"><p class="muted">Bot not found.</p><a routerLink="/bots">Back to bots</a></section>
+      <section class="panel"><p class="muted">{{ trading.overview() ? 'Bot not found.' : trading.restOk() === false ? 'This bot could not be loaded.' : 'Loading bot…' }}</p><a routerLink="/bots">Back to bots</a></section>
     }
     <app-confirm-modal
       [open]="confirmDelete()"
@@ -136,6 +133,7 @@ export class BotDetailPage {
   readonly confirmDelete = signal(false);
   readonly busy = signal(false);
   readonly bot = computed(() => this.trading.bots().find((item) => item.id === this.route.snapshot.paramMap.get('id')) ?? null);
+  private readonly symbol = computed(() => this.bot()?.symbol ?? null);
   readonly strategyBook = computed(() => {
     const bot = this.bot();
     const row = this.trading.strategies().find((item) => item.id === bot?.strategyId);
@@ -174,8 +172,13 @@ export class BotDetailPage {
   );
 
   constructor() {
-    const symbol = this.bot()?.symbol ?? this.ui.selectedSymbol();
-    void this.trading.loadKlines(symbol, '5m');
+    // On a page reload the bot arrives after the overview, so load its candles when its coin is known.
+    effect(() => {
+      const symbol = this.symbol();
+      if (symbol) {
+        untracked(() => void this.trading.loadKlines(symbol, '5m'));
+      }
+    });
   }
 
   askDelete(): void {
@@ -189,14 +192,18 @@ export class BotDetailPage {
 
   async deleteBot(): Promise<void> {
     const bot = this.bot();
-    if (!bot) {
+    if (!bot || this.busy()) {
       return;
     }
     this.busy.set(true);
     try {
-      await this.trading.deleteWorkspaceBot(bot);
+      const result = await this.trading.deleteWorkspaceBot(bot);
       this.confirmDelete.set(false);
       await this.trading.refresh();
+      if (!result.deleted) {
+        this.toast.show('Nothing deleted', `${bot.symbol} was not removed. A bot that holds an open position cannot be deleted.`, 'error');
+        return;
+      }
       this.toast.show('Bot deleted', `${bot.symbol} was removed. Positions were not closed.`, 'success');
       await this.router.navigateByUrl('/bots');
     } catch (error) {

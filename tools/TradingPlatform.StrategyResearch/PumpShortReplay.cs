@@ -4,6 +4,7 @@ using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using TradingPlatform.Binance;
 using TradingPlatform.Domain.Market;
 using TradingPlatform.News;
 
@@ -1231,7 +1232,7 @@ internal static class PumpShortReplay
         {
             for (var attempt = 0; ; attempt++)
             {
-                using var response = await http.GetAsync(url, cancellationToken);
+                using var response = await BinanceHttpTransport.PublicGetAsync(http, url, cancellationToken);
                 var body = await response.Content.ReadAsStringAsync(cancellationToken);
                 if (response.IsSuccessStatusCode)
                 {

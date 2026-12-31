@@ -136,8 +136,7 @@ public sealed class BinanceUserDataStreamWorker : BackgroundService
         var listenKey = await rest.CreateFuturesListenKeyAsync(apiKey, stoppingToken);
         using var session = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
         session.CancelAfter(RotateAfter);
-        using var socket = new ClientWebSocket();
-        socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+        using var socket = BinanceWebSocketFrames.CreateSocket();
         Task? keepAlive = null;
         try
         {
@@ -173,21 +172,12 @@ public sealed class BinanceUserDataStreamWorker : BackgroundService
         using var frame = new MemoryStream();
         while (socket.State == WebSocketState.Open)
         {
-            var result = await socket.ReceiveAsync(buffer, cancellationToken);
-            if (result.MessageType == WebSocketMessageType.Close)
+            var text = await BinanceWebSocketFrames.ReadTextAsync(socket, buffer, frame, cancellationToken);
+            if (text is null)
             {
-                _logger.LogInformation("Binance closed the user-data stream: {Status} {Reason}", result.CloseStatus, result.CloseStatusDescription);
+                _logger.LogInformation("Binance closed the user-data stream.");
                 return;
             }
-
-            frame.Write(buffer, 0, result.Count);
-            if (!result.EndOfMessage)
-            {
-                continue;
-            }
-
-            var text = Encoding.UTF8.GetString(frame.GetBuffer(), 0, (int)frame.Length);
-            frame.SetLength(0);
             var parsed = UserDataEvents.Parse(text);
             if (parsed.Order is { } order)
             {
@@ -231,17 +221,7 @@ public sealed class BinanceUserDataStreamWorker : BackgroundService
     private static async Task CloseQuietlyAsync(ClientWebSocket socket, BinanceSignedRestClient rest, string apiKey)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        try
-        {
-            if (socket.State == WebSocketState.Open)
-            {
-                await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "rotate", timeout.Token);
-            }
-        }
-        catch
-        {
-            // best effort
-        }
+        await BinanceWebSocketFrames.CloseQuietlyAsync(socket, timeout.Token);
 
         try
         {

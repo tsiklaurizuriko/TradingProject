@@ -18,35 +18,39 @@
         }
       }
     </nav>
-    <section class="connection-card" aria-label="Binance connection">
+    <section class="connection-card" aria-label="System health">
       <div class="section-head" style="margin:0">
-        <h3>{{ ui.isLive() ? 'BINANCE' : 'MARKET DATA' }}</h3>
-        <span class="badge" [class.badge-ok]="connection().tone === 'ok'" [class.badge-paused]="connection().tone === 'warn'" [class.badge-error]="connection().tone === 'bad'">
+        <h3>HEALTH</h3>
+        <span class="badge" role="status" [title]="healthTitle()" [attr.aria-label]="healthTitle()" [class.badge-ok]="connection().tone === 'ok'" [class.badge-paused]="connection().tone === 'warn'" [class.badge-error]="connection().tone === 'bad'" [class.badge-stopped]="connection().tone === 'unknown'">
           <span class="status-dot" [class.ok]="connection().tone === 'ok'" [class.warn]="connection().tone === 'warn'" [class.bad]="connection().tone === 'bad'" [class.pulse]="connection().tone === 'ok'"></span>
-          {{ connection().label }}
+          <span class="health-label">{{ connection().label }}</span>
         </span>
       </div>
       <div class="connection-meta">
-        <div><span>WebSocket</span><span>{{ hub.connected() ? 'On' : 'Offline' }}</span></div>
-        <div><span>REST API</span><span>{{ trading.restLatencyMs() ? trading.restLatencyMs() + 'ms' : '—' }}</span></div>
-        <div><span>Account</span><span>{{ trading.health()?.liveTradingEnabled ? 'Live orders enabled' : 'Live orders off' }}</span></div>
+        @for (item of systems(); track item.label) {
+          <div [title]="item.detail">
+            <span class="health-name">
+              <span class="status-dot" [class.ok]="item.tone === 'ok'" [class.warn]="item.tone === 'warn'" [class.bad]="item.tone === 'bad'"></span>
+              {{ item.label }}
+            </span>
+            <span [class.health-warn]="item.tone === 'warn'" [class.health-bad]="item.tone === 'bad'">{{ item.short }}</span>
+          </div>
+        }
       </div>
-      @if (ui.isLive()) {
-        <a class="btn sm danger" routerLink="/exchanges" style="margin-top:10px;width:100%">API keys</a>
-      }
+      <a class="btn sm danger" routerLink="/exchanges" style="margin-top:10px;width:100%">API keys</a>
     </section>
     <div class="user-chip">
       <div class="avatar">AD</div>
       <div class="user-copy">
         <strong style="font-size:12px">{{ userLabel() }}</strong>
-        <div class="tiny">{{ ui.workspace() }} operator</div>
+        <div class="tiny">Operator</div>
       </div>
     </div>
     <app-emergency-stop />
   </aside>
 
   <div class="workspace">
-    <header class="topbar" [class.is-live]="ui.liveWarning()">
+    <header class="topbar">
       <div class="topbar-lead">
         <button class="icon-btn menu-btn" type="button" (click)="ui.navOpen.update(v => !v)" aria-label="Open navigation">
           <app-icon name="menu" />
@@ -57,17 +61,6 @@
             <p>{{ page().subtitle }}</p>
           }
         </div>
-      </div>
-      <div class="topbar-mode" role="status" aria-label="Trading mode">
-        <span [class]="'badge ' + venue().cls">{{ venue().label }}</span>
-        @if (venue().label === 'LIVE') {
-          <span class="tiny">{{ trading.health()?.liveTradingEnabled ? 'Orders enabled' : 'Orders disabled' }}</span>
-        } @else {
-          <span class="tiny">No real orders</span>
-        }
-        @if (dataStale()) {
-          <span class="badge badge-stale" [attr.title]="trading.health()?.blockedReason || 'Exchange data is not fresh. New entries are blocked.'">DATA STALE</span>
-        }
       </div>
       <div class="topbar-actions">
         <label class="search">
@@ -83,14 +76,6 @@
       </div>
     </header>
 
-    @if (ui.liveWarning()) {
-      <div class="live-rail" role="status">
-        <span class="live-rail-led" aria-hidden="true"></span>
-        <span class="live-rail-tag">{{ venue().label }}</span>
-        <span class="live-rail-copy">{{ venue().copy }}{{ trading.health()?.blockedReason ? ' — ' + trading.health()?.blockedReason : '' }}</span>
-      </div>
-    }
-
     <main class="page">
       <router-outlet />
     </main>
@@ -104,9 +89,5 @@
   <a routerLink="/trading" routerLinkActive="active"><app-icon name="candles" /><span>Trade</span></a>
   <a routerLink="/bots" routerLinkActive="active"><app-icon name="bot" /><span>Bots</span></a>
   <a routerLink="/positions" routerLinkActive="active"><app-icon name="positions" /><span>Positions</span></a>
-  @if (ui.showLiveChrome()) {
-    <a routerLink="/exchanges" routerLinkActive="active"><app-icon name="plug" /><span>Live</span></a>
-  } @else {
-    <a routerLink="/settings" routerLinkActive="active"><app-icon name="settings" /><span>More</span></a>
-  }
+  <a routerLink="/exchanges" routerLinkActive="active"><app-icon name="plug" /><span>Keys</span></a>
 </nav>

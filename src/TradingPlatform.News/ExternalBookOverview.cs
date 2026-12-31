@@ -7,9 +7,9 @@ namespace TradingPlatform.News;
 /// <summary>News, pump shorts, and funding take are not bots. The risk overview still lists them as their own rows.</summary>
 public static class ExternalBookOverview
 {
-    public const string NewsName = "News";
-    public const string PumpName = "Pump shorts";
-    public const string FundingName = "Funding Take";
+    public const string NewsName = "News Trading Bot";
+    public const string PumpName = "Pump Short Bot";
+    public const string FundingName = "Collect Funding Bot";
 
     public static StrategyResultDto Pump(UnexplainedPumpDeskFile desk)
     {

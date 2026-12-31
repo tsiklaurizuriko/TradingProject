@@ -42,7 +42,6 @@ public interface ITradingStore
     Task<IReadOnlyList<Bot>> ListBotsAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Bot>> ListWorkspaceBotsAsync(Guid userId, TradingMode mode, CancellationToken cancellationToken = default);
     Task<Bot?> GetBotAsync(Guid botId, CancellationToken cancellationToken = default);
-    Task<Bot?> FindPaperBotBySymbolAsync(Guid userId, string symbol, CancellationToken cancellationToken = default);
     Task<Bot?> FindBotBySymbolAsync(Guid userId, string symbol, TradingMode mode, Guid? strategyId, Guid? riskProfileId, CancellationToken cancellationToken = default);
     Task AddBotAsync(Bot bot, CancellationToken cancellationToken = default);
     Task AddBotRunAsync(BotRun run, CancellationToken cancellationToken = default);
@@ -58,7 +57,6 @@ public interface ITradingStore
     Task<RiskProfile?> GetRiskProfileByIdAsync(Guid riskProfileId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<RiskProfile>> ListRiskProfilesAsync(CancellationToken cancellationToken = default);
     Task AddRiskProfileAsync(RiskProfile risk, CancellationToken cancellationToken = default);
-    Task<ExchangeAccount> GetOrCreatePaperAccountAsync(Guid userId, CancellationToken cancellationToken = default);
     Task<Symbol> UpsertSymbolAsync(
         string name,
         string baseAsset,
@@ -126,13 +124,11 @@ public interface ITradingStore
         TradingMode mode,
         decimal initialFree,
         CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<Balance>> GetPaperBalancesAsync(CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Order>> GetRecentOrdersAsync(int take, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Trade>> GetRecentTradesAsync(int take, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PerformanceTradeRow>> GetPerformanceTradesAsync(TradingMode mode, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Signal>> GetRecentSignalsAsync(int take, CancellationToken cancellationToken = default);
     Task StopAllRunningBotsAsync(string reason, CancellationToken cancellationToken = default);
-    Task SoftDeletePaperBotsNotInAsync(Guid userId, IReadOnlyCollection<string> keepSymbols, CancellationToken cancellationToken = default);
     Task AddBacktestAsync(Backtest backtest, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, string>> GetSettingsAsync(string keyPrefix, CancellationToken cancellationToken = default);
     Task SetSettingAsync(string key, string value, string? description, CancellationToken cancellationToken = default);

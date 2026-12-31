@@ -17,7 +17,6 @@ import { AuthService } from '../../core/auth/auth.service';
           </div>
         </div>
         <h1 style="margin:0 0 8px;font-size:28px">Sign in</h1>
-        <p class="muted">Trader and admin access.</p>
         <form class="form" style="max-width:none;margin-top:20px" [formGroup]="form" (ngSubmit)="submit()">
           <label>Email <input type="email" formControlName="email" autocomplete="username" /></label>
           <label>Password <input type="password" formControlName="password" autocomplete="current-password" /></label>

@@ -310,8 +310,7 @@ public sealed class BinanceMarketStreamWorker : BackgroundService
         {
             using var session = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             session.CancelAfter(RotateAfter);
-            using var socket = new ClientWebSocket();
-            socket.Options.KeepAliveInterval = TimeSpan.FromSeconds(20);
+            using var socket = BinanceWebSocketFrames.CreateSocket();
             try
             {
                 await socket.ConnectAsync(_url, session.Token);
@@ -337,17 +336,7 @@ public sealed class BinanceMarketStreamWorker : BackgroundService
                 }
 
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                try
-                {
-                    if (socket.State == WebSocketState.Open)
-                    {
-                        await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "rotate", timeout.Token);
-                    }
-                }
-                catch
-                {
-                    // best effort
-                }
+                await BinanceWebSocketFrames.CloseQuietlyAsync(socket, timeout.Token);
             }
         }
 

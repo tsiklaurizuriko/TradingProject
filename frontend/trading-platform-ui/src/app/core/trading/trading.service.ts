@@ -1,56 +1,66 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
-import { HttpClient } from '@angular/common/http';
-import { firstValueFrom } from 'rxjs';
-import { environment } from '../../../environments/environment';
+import { Subject } from 'rxjs';
 import { UiStateService, WorkspaceMode } from '../ui/ui-state.service';
 import { byTimeDesc } from '../../shared/lists/list-query';
+import { BacktestApi } from '../api/backtest.api';
+import { BotsApi } from '../api/bots.api';
+import { ExchangeApi } from '../api/exchange.api';
+import { LedgerApi } from '../api/ledger.api';
+import { OverviewApi } from '../api/overview.api';
+import { ResearchApi } from '../api/research.api';
+import { RiskApi } from '../api/risk.api';
+import { StrategiesApi } from '../api/strategies.api';
+import { KlineBarDto, MarketQuoteDto } from '../models/market.models';
+import { OrderDto, TradeDto, uniqueClosedTrips } from '../models/ledger';
+import { hasBotId, isExternalPosition, PositionDto } from '../models/positions';
+import { RiskPreviewDto, RiskProfileDto, SaveRiskProfileRequest } from '../models/risk.models';
 import {
-  BotDto,
-  CreateBotsResult,
-  DeleteBotsResult,
-  SetBotsActiveResult,
-  StartBotsResult,
-  StopBotsResult,
-  ExchangeConnectionDto,
-  KlineBarDto,
-  MarketQuoteDto,
-  OrderDto,
-  PortfolioDto,
-  PositionDto,
-  hasBotId,
-  isExternalPosition,
-  RiskPreviewDto,
-  RiskProfileDto,
-  RunBacktestRequest,
   BacktestResultDto,
-  SaveRiskProfileRequest,
-  SaveStrategyRequest,
-  StrategyDto,
-  StrategyPreviewDto,
-  SystemHealthDto,
-  TradeDto,
-  uniqueClosedTrips,
-  PerformanceDto,
-  ScalpingResearchSummaryDto,
+  FundingTakeDesk,
   NewsActivityItem,
   NewsDeskDto,
   NewsOrderItem,
   NewsStatsDto,
-  UnexplainedPumpDesk,
-  FundingTakeDesk,
+  PriceActionOccurrenceDto,
+  PriceActionResearchSummaryDto,
+  RunBacktestRequest,
   ScalpingCoverageDto,
   ScalpingResearchRunDto,
-  PriceActionResearchSummaryDto,
-  PriceActionOccurrenceDto,
-  CrossSectionalReversalStatusDto,
+  ScalpingResearchSummaryDto,
+  UnexplainedPumpDesk,
+} from '../models/research.models';
+import {
   PriceActionArmDto,
+  SaveStrategyRequest,
   SetPriceActionArmRequest,
+  StrategyDto,
+  StrategyPreviewDto,
+  CrossSectionalReversalStatusDto,
+} from '../models/strategy.models';
+import {
+  BotDto,
+  CreateBotsResult,
+  DeleteBotsResult,
+  ExchangeConnectionDto,
   FlattenAllReport,
-} from './trading.models';
+  PerformanceDto,
+  PortfolioDto,
+  SetBotsActiveResult,
+  StartBotsResult,
+  StopBotsResult,
+  SystemHealthDto,
+} from '../models/trading.models';
 
 @Injectable({ providedIn: 'root' })
 export class TradingService {
-  private readonly http = inject(HttpClient);
+  private readonly overviewApi = inject(OverviewApi);
+  private readonly botsApi = inject(BotsApi);
+  private readonly strategiesApi = inject(StrategiesApi);
+  private readonly riskApi = inject(RiskApi);
+  private readonly ledgerApi = inject(LedgerApi);
+  private readonly exchangeApi = inject(ExchangeApi);
+  private readonly researchApi = inject(ResearchApi);
+  private readonly backtestApi = inject(BacktestApi);
   private readonly ui = inject(UiStateService);
   readonly overview = signal<PortfolioDto | null>(null);
   readonly markets = signal<MarketQuoteDto[]>([]);
@@ -63,11 +73,18 @@ export class TradingService {
   readonly loading = signal(false);
   readonly chartLoading = signal(false);
   readonly error = signal<string | null>(null);
+  /** Null until the first overview answer. A failed quiet poll sets it to false without raising the page alert. */
+  readonly restOk = signal<boolean | null>(null);
+  /** A desk was started or stopped somewhere in the app. */
+  readonly desksChanged = new Subject<void>();
   readonly restLatencyMs = signal<number | null>(null);
   readonly lastRestAt = signal<Date | null>(null);
   readonly performance = signal<PerformanceDto | null>(null);
-  private overviewInFlight = false;
+  private overviewRequest: Promise<void> | null = null;
   private overviewPoll: ReturnType<typeof setInterval> | null = null;
+  private healthPoll: ReturnType<typeof setInterval> | null = null;
+  private klinesRequest = 0;
+  private klinesSymbol = '';
   private hubConnected: (() => boolean) | null = null;
   private lastPerfAt = 0;
 
@@ -95,25 +112,17 @@ export class TradingService {
     const ids = this.workspaceBotIds();
     const live = this.ui.isLive();
     const books = this.workspacePositionBooks();
-    const bookCoins = new Set(books.map((row) => row.symbol.trim().toUpperCase()));
-    const rows = this.positions().filter((row) => {
-      if ((row.quantity ?? 0) <= 0) {
-        return false;
-      }
-      if (ids.has(row.botId) || (live && (row.source === 'Binance' || isExternalPosition(row)))) {
-        return true;
-      }
-      return live && bookCoins.has(row.symbol.trim().toUpperCase());
-    });
+    // Live rows are real Binance exposure, so a row whose bot is not in the list is still shown.
+    const rows = this.positions().filter((row) => (row.quantity ?? 0) > 0 && (live || ids.has(row.botId)));
     if (!live) {
       return [...rows].sort((a, b) => byTimeDesc(a.openedAt, b.openedAt));
     }
     const byCoin = new Map<string, PositionDto>();
     const preferOwner = (a: PositionDto, b: PositionDto): PositionDto => {
-      const aBot = hasBotId(a.botId) ? 0 : 1;
-      const bBot = hasBotId(b.botId) ? 0 : 1;
-      if (aBot !== bBot) {
-        return aBot < bBot ? a : b;
+      const aOutside = isExternalPosition(a) || !hasBotId(a.botId) ? 0 : 1;
+      const bOutside = isExternalPosition(b) || !hasBotId(b.botId) ? 0 : 1;
+      if (aOutside !== bOutside) {
+        return aOutside < bOutside ? a : b;
       }
       return byTimeDesc(a.openedAt, b.openedAt) >= 0 ? a : b;
     };
@@ -212,14 +221,7 @@ export class TradingService {
   }
 
   createWorkspaceBots(strategyId: string, riskProfileId: string, symbols: string[]): Promise<CreateBotsResult> {
-    return firstValueFrom(
-      this.http.post<CreateBotsResult>(`${environment.apiBaseUrl}/trading/bots/create`, {
-        mode: this.ui.workspace(),
-        strategyId,
-        riskProfileId,
-        symbols,
-      }),
-    );
+    return this.botsApi.create(this.ui.workspace(), strategyId, riskProfileId, symbols);
   }
 
   startWorkspaceBot(bot: BotDto): Promise<BotDto> {
@@ -241,12 +243,7 @@ export class TradingService {
     if (!ids.length) {
       return Promise.reject(new Error('Switch the header to this bot’s workspace first.'));
     }
-    return firstValueFrom(
-      this.http.post<DeleteBotsResult>(`${environment.apiBaseUrl}/trading/bots/delete`, {
-        mode: this.ui.workspace(),
-        ids,
-      }),
-    );
+    return this.botsApi.delete(this.ui.workspace(), ids);
   }
 
   deleteWorkspaceBot(bot: BotDto): Promise<DeleteBotsResult> {
@@ -254,62 +251,48 @@ export class TradingService {
   }
 
   stopWorkspaceAll(): Promise<StopBotsResult> {
-    return firstValueFrom(
-      this.http.post<StopBotsResult>(`${environment.apiBaseUrl}/trading/bots/stop-all`, {
-        mode: this.ui.workspace(),
-      }),
-    );
+    return this.botsApi.stopAll(this.ui.workspace());
   }
 
   startWorkspaceAll(): Promise<StartBotsResult> {
-    return firstValueFrom(
-      this.http.post<StartBotsResult>(`${environment.apiBaseUrl}/trading/bots/start-all`, {
-        mode: this.ui.workspace(),
-      }),
-    );
+    return this.botsApi.startAll(this.ui.workspace());
   }
 
   stopWorkspaceStrategy(strategyId: string): Promise<StopBotsResult> {
-    return firstValueFrom(
-      this.http.post<StopBotsResult>(`${environment.apiBaseUrl}/trading/bots/stop-strategy`, {
-        mode: this.ui.workspace(),
-        strategyId,
-      }),
-    );
+    return this.botsApi.stopStrategy(this.ui.workspace(), strategyId);
   }
 
   setWorkspaceStrategyNotActive(strategyId: string, isNotActive: boolean): Promise<SetBotsActiveResult> {
-    return firstValueFrom(
-      this.http.post<SetBotsActiveResult>(`${environment.apiBaseUrl}/trading/bots/not-active-strategy`, {
-        mode: this.ui.workspace(),
-        strategyId,
-        isNotActive,
-      }),
-    );
+    return this.botsApi.setStrategyNotActive(this.ui.workspace(), strategyId, isNotActive);
   }
 
   startWorkspaceStrategy(strategyId: string): Promise<StartBotsResult> {
-    return firstValueFrom(
-      this.http.post<StartBotsResult>(`${environment.apiBaseUrl}/trading/bots/start-strategy`, {
-        mode: this.ui.workspace(),
-        strategyId,
-      }),
-    );
+    return this.botsApi.startStrategy(this.ui.workspace(), strategyId);
   }
 
   async refresh(quiet = false): Promise<void> {
-    if (this.overviewInFlight) {
+    if (this.overviewRequest && quiet) {
       return;
     }
-    this.overviewInFlight = true;
+    // A poll sent before an action can answer with the state from before it, so ask again after it lands.
+    while (this.overviewRequest) {
+      await this.overviewRequest;
+    }
+    const request = this.fetchOverview(quiet).finally(() => (this.overviewRequest = null));
+    this.overviewRequest = request;
+    await request;
+  }
+
+  private async fetchOverview(quiet: boolean): Promise<void> {
     if (!quiet) {
       this.loading.set(true);
     }
-    this.error.set(null);
     const started = performance.now();
     try {
-      const overview = await firstValueFrom(this.http.get<PortfolioDto>(`${environment.apiBaseUrl}/trading/overview`));
+      const overview = await this.overviewApi.getOverview();
       this.overview.set({ ...overview, tickers: overview.tickers ?? [] });
+      this.error.set(null);
+      this.restOk.set(true);
       this.restLatencyMs.set(Math.round(performance.now() - started));
       this.lastRestAt.set(new Date());
       if (!quiet || !this.performance() || Date.now() - this.lastPerfAt > 60_000) {
@@ -317,11 +300,11 @@ export class TradingService {
         void this.refreshPerformance();
       }
     } catch {
+      this.restOk.set(false);
       if (!quiet) {
         this.error.set('Binance connection lost. Market data is temporarily unavailable.');
       }
     } finally {
-      this.overviewInFlight = false;
       if (!quiet) {
         this.loading.set(false);
       }
@@ -340,6 +323,7 @@ export class TradingService {
       }
       void this.refresh(true);
     }, periodMs);
+    this.healthPoll = setInterval(() => void this.refreshHealth(), 30_000);
   }
 
   stopOverviewPoll(): void {
@@ -347,11 +331,15 @@ export class TradingService {
       clearInterval(this.overviewPoll);
       this.overviewPoll = null;
     }
+    if (this.healthPoll !== null) {
+      clearInterval(this.healthPoll);
+      this.healthPoll = null;
+    }
   }
 
   async refreshMarkets(): Promise<void> {
     try {
-      const markets = await firstValueFrom(this.http.get<MarketQuoteDto[]>(`${environment.apiBaseUrl}/trading/markets`));
+      const markets = await this.overviewApi.getMarkets();
       this.markets.set(markets ?? []);
     } catch {
       this.markets.set([]);
@@ -360,7 +348,7 @@ export class TradingService {
 
   async refreshHealth(): Promise<void> {
     try {
-      this.health.set(await firstValueFrom(this.http.get<SystemHealthDto>(`${environment.apiBaseUrl}/system/health`)));
+      this.health.set(await this.overviewApi.getHealth());
     } catch {
       this.health.set(null);
     }
@@ -368,21 +356,21 @@ export class TradingService {
 
   async refreshRisk(): Promise<void> {
     try {
-      this.risk.set(await firstValueFrom(this.http.get<RiskProfileDto>(`${environment.apiBaseUrl}/trading/risk-profile`)));
+      this.risk.set(await this.riskApi.getProfile());
     } catch {
       this.risk.set(null);
     }
   }
 
   crossSectionalReversal(): Promise<CrossSectionalReversalStatusDto> {
-    return firstValueFrom(this.http.get<CrossSectionalReversalStatusDto>(`${environment.apiBaseUrl}/strategies/cross-sectional-reversal`));
+    return this.strategiesApi.crossSectionalReversal();
   }
 
   async refreshCatalog(): Promise<void> {
     try {
       const [strategies, profiles] = await Promise.all([
-        firstValueFrom(this.http.get<StrategyDto[]>(`${environment.apiBaseUrl}/trading/strategies`)),
-        firstValueFrom(this.http.get<RiskProfileDto[]>(`${environment.apiBaseUrl}/trading/risk-profiles`)),
+        this.strategiesApi.list(),
+        this.riskApi.listProfiles(),
       ]);
       this.strategies.set(strategies ?? []);
       this.riskProfiles.set(profiles ?? []);
@@ -392,74 +380,70 @@ export class TradingService {
       }
       this.syncWorkspacePrefs(strategies ?? [], profiles ?? []);
     } catch {
-      this.strategies.set([]);
-      this.riskProfiles.set([]);
+      // Keep the last known catalog. One failed request must not empty it for every page.
     }
   }
 
   createStrategy(body: SaveStrategyRequest): Promise<StrategyDto> {
-    return firstValueFrom(this.http.post<StrategyDto>(`${environment.apiBaseUrl}/trading/strategies`, body));
+    return this.strategiesApi.create(body);
   }
 
   updateStrategy(id: string, body: SaveStrategyRequest): Promise<StrategyDto> {
-    return firstValueFrom(this.http.put<StrategyDto>(`${environment.apiBaseUrl}/trading/strategies/${id}`, body));
+    return this.strategiesApi.update(id, body);
   }
 
   priceActionArm(): Promise<PriceActionArmDto> {
-    return firstValueFrom(this.http.get<PriceActionArmDto>(`${environment.apiBaseUrl}/trading/price-action/arm`));
+    return this.strategiesApi.priceActionArm();
   }
 
   setPriceActionArm(body: SetPriceActionArmRequest): Promise<PriceActionArmDto> {
-    return firstValueFrom(this.http.put<PriceActionArmDto>(`${environment.apiBaseUrl}/trading/price-action/arm`, body));
+    return this.strategiesApi.setPriceActionArm(body);
   }
 
   setStrategyEnabled(id: string, enabled: boolean): Promise<StrategyDto> {
-    return firstValueFrom(
-      this.http.put<StrategyDto>(`${environment.apiBaseUrl}/trading/strategies/${id}/enabled`, { enabled }),
-    );
+    return this.strategiesApi.setEnabled(id, enabled);
   }
 
   previewStrategy(id: string, symbol: string, limit = 80): Promise<StrategyPreviewDto> {
-    return firstValueFrom(
-      this.http.get<StrategyPreviewDto>(`${environment.apiBaseUrl}/trading/strategies/${id}/preview`, {
-        params: { symbol, limit },
-      }),
-    );
+    return this.strategiesApi.preview(id, symbol, limit);
   }
 
   createRiskProfile(body: SaveRiskProfileRequest): Promise<RiskProfileDto> {
-    return firstValueFrom(this.http.post<RiskProfileDto>(`${environment.apiBaseUrl}/trading/risk-profiles`, body));
+    return this.riskApi.create(body);
   }
 
   updateRiskProfile(id: string, body: SaveRiskProfileRequest): Promise<RiskProfileDto> {
-    return firstValueFrom(this.http.put<RiskProfileDto>(`${environment.apiBaseUrl}/trading/risk-profiles/${id}`, body));
+    return this.riskApi.update(id, body);
   }
 
   activateRiskProfile(id: string): Promise<RiskProfileDto> {
-    return firstValueFrom(this.http.post<RiskProfileDto>(`${environment.apiBaseUrl}/trading/risk-profiles/${id}/activate`, {}));
+    return this.riskApi.activate(id);
   }
 
   fetchRiskPreview(mode: WorkspaceMode, price: number): Promise<RiskPreviewDto> {
-    return firstValueFrom(
-      this.http.get<RiskPreviewDto>(`${environment.apiBaseUrl}/trading/risk-profiles/preview`, {
-        params: { mode, price },
-      }),
-    );
+    return this.riskApi.preview(mode, price);
   }
 
   async loadKlines(symbol: string, interval: string): Promise<void> {
+    const request = ++this.klinesRequest;
+    if (symbol !== this.klinesSymbol) {
+      this.klinesSymbol = symbol;
+      this.klines.set([]);
+    }
     this.chartLoading.set(true);
     try {
-      const bars = await firstValueFrom(
-        this.http.get<KlineBarDto[]>(`${environment.apiBaseUrl}/trading/klines`, {
-          params: { symbol, interval, limit: 240 },
-        }),
-      );
-      this.klines.set(bars ?? []);
+      const bars = await this.overviewApi.getKlines(symbol, interval);
+      if (request === this.klinesRequest) {
+        this.klines.set(bars ?? []);
+      }
     } catch {
-      this.klines.set([]);
+      if (request === this.klinesRequest) {
+        this.klines.set([]);
+      }
     } finally {
-      this.chartLoading.set(false);
+      if (request === this.klinesRequest) {
+        this.chartLoading.set(false);
+      }
     }
   }
 
@@ -500,8 +484,8 @@ export class TradingService {
         ticker: symbol === current.ticker?.symbol ? next : (current.ticker ?? next),
         tickers,
         positions,
-        unrealizedPnL: this.ui.isLive() ? current.unrealizedPnL : unrealizedTotal,
-        liveUnrealizedPnL: this.ui.isLive() ? unrealizedTotal : current.liveUnrealizedPnL,
+        unrealizedPnL: current.unrealizedPnL,
+        liveUnrealizedPnL: unrealizedTotal,
         health: 'Healthy',
       });
     }
@@ -510,57 +494,48 @@ export class TradingService {
     );
   }
 
-  startSamplePaper(): Promise<BotDto[]> {
-    return firstValueFrom(this.http.post<BotDto[]>(`${environment.apiBaseUrl}/trading/bots/top-volume-paper/start`, {}));
-  }
-
-  startSymbol(symbol: string, mode: 'Paper' | 'Live', strategyId?: string, riskProfileId?: string): Promise<BotDto> {
-    return firstValueFrom(
-      this.http.post<BotDto>(`${environment.apiBaseUrl}/trading/bots/start-symbol`, {
-        symbol,
-        mode,
-        strategyId: strategyId || null,
-        riskProfileId: riskProfileId || null,
-      }),
-    );
+  startSymbol(symbol: string, mode: 'Live', strategyId?: string, riskProfileId?: string): Promise<BotDto> {
+    return this.botsApi.startSymbol(symbol, mode, strategyId, riskProfileId);
   }
 
   async exchangeStatus(): Promise<ExchangeConnectionDto> {
-    const status = await firstValueFrom(this.http.get<ExchangeConnectionDto>(`${environment.apiBaseUrl}/trading/exchange/status`));
+    const status = await this.exchangeApi.status();
     this.exchange.set(status);
     return status;
   }
 
   async saveExchangeKeys(apiKey: string, apiSecret: string): Promise<ExchangeConnectionDto> {
-    const status = await firstValueFrom(
-      this.http.post<ExchangeConnectionDto>(`${environment.apiBaseUrl}/trading/exchange/credentials`, { apiKey, apiSecret }),
-    );
+    const status = await this.exchangeApi.saveCredentials(apiKey, apiSecret);
     this.exchange.set(status);
     return status;
   }
 
   startBot(botId: string): Promise<BotDto> {
-    return firstValueFrom(this.http.post<BotDto>(`${environment.apiBaseUrl}/trading/bots/${botId}/start`, {}));
+    return this.botsApi.start(botId);
   }
 
   stopBot(botId: string): Promise<BotDto> {
-    return firstValueFrom(this.http.post<BotDto>(`${environment.apiBaseUrl}/trading/bots/${botId}/stop`, {}));
+    return this.botsApi.stop(botId);
   }
 
   flattenAll(): Promise<FlattenAllReport> {
-    return firstValueFrom(this.http.post<FlattenAllReport>(`${environment.apiBaseUrl}/trading/flatten-all`, {}));
+    return this.deskAction(this.botsApi.flattenAll());
   }
 
   emergencyStop(): Promise<void> {
-    return firstValueFrom(this.http.post<void>(`${environment.apiBaseUrl}/trading/emergency-stop`, {}));
+    return this.deskAction(this.botsApi.emergencyStop());
+  }
+
+  private deskAction<T>(action: Promise<T>): Promise<T> {
+    return action.finally(() => this.desksChanged.next());
   }
 
   listBots(): Promise<BotDto[]> {
-    return firstValueFrom(this.http.get<BotDto[]>(`${environment.apiBaseUrl}/trading/bots`));
+    return this.botsApi.list();
   }
 
   listOrders(): Promise<OrderDto[]> {
-    return firstValueFrom(this.http.get<OrderDto[]>(`${environment.apiBaseUrl}/trading/orders`));
+    return this.ledgerApi.listOrders();
   }
 
   async loadLedgerBook(): Promise<void> {
@@ -574,90 +549,98 @@ export class TradingService {
   }
 
   listPositions(): Promise<PositionDto[]> {
-    return firstValueFrom(this.http.get<PositionDto[]>(`${environment.apiBaseUrl}/trading/positions`));
+    return this.ledgerApi.listPositions();
   }
 
-  async closePosition(positionId: string): Promise<void> {
-    try {
-      await firstValueFrom(this.http.post<void>(`${environment.apiBaseUrl}/trading/positions/${positionId}/close`, {}));
-    } catch (error) {
-      throw new Error(readApiMessage(error));
-    }
+  closePosition(positionId: string): Promise<void> {
+    return this.ledgerApi.closePosition(positionId);
   }
 
   listTrades(): Promise<TradeDto[]> {
-    return firstValueFrom(this.http.get<TradeDto[]>(`${environment.apiBaseUrl}/trading/trades`));
+    return this.ledgerApi.listTrades();
   }
 
   runBacktest(body: RunBacktestRequest): Promise<BacktestResultDto> {
-    return firstValueFrom(this.http.post<BacktestResultDto>(`${environment.apiBaseUrl}/trading/backtests`, body));
+    return this.backtestApi.run(body);
   }
 
   async refreshPerformance(mode: WorkspaceMode = this.ui.workspace()): Promise<void> {
     try {
-      const row = await firstValueFrom(
-        this.http.get<PerformanceDto>(`${environment.apiBaseUrl}/trading/performance`, { params: { mode } }),
-      );
+      const row = await this.overviewApi.getPerformance(mode);
       if (this.ui.workspace() === mode) {
         this.performance.set(row);
       }
     } catch {
-      if (this.ui.workspace() === mode) {
-        this.performance.set(null);
-      }
+      /* keep the last known results; null stays null until the first answer */
     }
   }
 
   scalpingResearch(): Promise<ScalpingResearchSummaryDto> {
-    return firstValueFrom(this.http.get<ScalpingResearchSummaryDto>(`${environment.apiBaseUrl}/trading/research/scalping`));
+    return this.researchApi.scalping();
   }
 
   newsDesk(): Promise<NewsDeskDto> {
-    return firstValueFrom(this.http.get<NewsDeskDto>(`${environment.apiBaseUrl}/trading/research/news`));
+    return this.researchApi.newsDesk();
   }
 
   newsOrders(): Promise<NewsOrderItem[]> {
-    return firstValueFrom(this.http.get<NewsOrderItem[]>(`${environment.apiBaseUrl}/trading/research/news/orders`));
+    return this.researchApi.newsOrders();
   }
 
   newsStats(days: number): Promise<NewsStatsDto> {
-    return firstValueFrom(this.http.get<NewsStatsDto>(`${environment.apiBaseUrl}/trading/research/news/stats`, { params: { days } }));
+    return this.researchApi.newsStats(days);
   }
 
   newsActivity(take: number): Promise<NewsActivityItem[]> {
-    return firstValueFrom(this.http.get<NewsActivityItem[]>(`${environment.apiBaseUrl}/trading/research/news/activity`, { params: { take } }));
+    return this.researchApi.newsActivity(take);
   }
 
   pumpShorts(): Promise<UnexplainedPumpDesk> {
-    return firstValueFrom(this.http.get<UnexplainedPumpDesk>(`${environment.apiBaseUrl}/trading/research/pump-shorts`));
+    return this.researchApi.pumpShorts();
   }
 
   fundingTake(): Promise<FundingTakeDesk> {
-    return firstValueFrom(this.http.get<FundingTakeDesk>(`${environment.apiBaseUrl}/trading/research/funding-take`));
+    return this.researchApi.fundingTake();
   }
 
   startNewsTrading(): Promise<unknown> {
-    return firstValueFrom(this.http.post(`${environment.apiBaseUrl}/trading/research/news/start`, {}));
+    return this.deskAction(this.researchApi.startNewsTrading());
   }
 
   stopNewsTrading(): Promise<unknown> {
-    return firstValueFrom(this.http.post(`${environment.apiBaseUrl}/trading/research/news/stop`, {}));
+    return this.deskAction(this.researchApi.stopNewsTrading());
+  }
+
+  startPumpShorts(): Promise<unknown> {
+    return this.deskAction(this.researchApi.startPumpShorts());
+  }
+
+  stopPumpShorts(): Promise<unknown> {
+    return this.deskAction(this.researchApi.stopPumpShorts());
+  }
+
+  startFundingTake(): Promise<unknown> {
+    return this.deskAction(this.researchApi.startFundingTake());
+  }
+
+  stopFundingTake(): Promise<unknown> {
+    return this.deskAction(this.researchApi.stopFundingTake());
   }
 
   scalpingCoverage(): Promise<ScalpingCoverageDto[]> {
-    return firstValueFrom(this.http.get<ScalpingCoverageDto[]>(`${environment.apiBaseUrl}/trading/research/scalping/coverage`));
+    return this.researchApi.scalpingCoverage();
   }
 
   scalpingRun(id: string): Promise<ScalpingResearchRunDto> {
-    return firstValueFrom(this.http.get<ScalpingResearchRunDto>(`${environment.apiBaseUrl}/trading/research/scalping/runs/${id}`));
+    return this.researchApi.scalpingRun(id);
   }
 
   priceActionResearch(): Promise<PriceActionResearchSummaryDto> {
-    return firstValueFrom(this.http.get<PriceActionResearchSummaryDto>(`${environment.apiBaseUrl}/trading/research/scalping/price-action`));
+    return this.researchApi.priceAction();
   }
 
   priceActionOccurrences(): Promise<PriceActionOccurrenceDto[]> {
-    return firstValueFrom(this.http.get<PriceActionOccurrenceDto[]>(`${environment.apiBaseUrl}/trading/research/scalping/price-action/occurrences`));
+    return this.researchApi.priceActionOccurrences();
   }
 
   private syncWorkspacePrefs(strategies: StrategyDto[], profiles: RiskProfileDto[]): void {
@@ -685,18 +668,4 @@ function uniqueUnrealized(positions: PositionDto[]): number {
     sum += row.unrealizedPnL;
   }
   return sum;
-}
-
-function readApiMessage(error: unknown): string {
-  const http = error as { status?: number; error?: { message?: string } | string };
-  if (http.status === 0 || http.status === 502 || http.status === 504) {
-    return 'API is not running. Restart the backend, then try again.';
-  }
-  if (typeof http.error === 'string' && http.error.trim() && !http.error.trim().startsWith('<')) {
-    return http.error.trim();
-  }
-  if (http.error && typeof http.error === 'object' && http.error.message) {
-    return http.error.message;
-  }
-  return error instanceof Error ? error.message : 'Could not close this position.';
 }

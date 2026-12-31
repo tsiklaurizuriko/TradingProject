@@ -529,7 +529,7 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
 
         try
         {
-            using var response = await _futures.GetAsync("fapi/v1/time", cancellationToken);
+            using var response = await BinanceHttpTransport.PublicGetAsync(_futures, "fapi/v1/time", cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 return null;
@@ -654,7 +654,7 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         return prices;
     }
 
-    public async Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetPaperUniverseAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(CancellationToken cancellationToken = default)
     {
         var cached = CachedUniverse;
         if (cached is { Count: > 0 } && DateTimeOffset.UtcNow < CacheUntil)
@@ -938,7 +938,7 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         {
             await InFlight.WaitAsync(cancellationToken);
             entered = true;
-            using var response = await _futures.GetAsync(url, cancellationToken);
+            using var response = await BinanceHttpTransport.PublicGetAsync(_futures, url, cancellationToken);
             if ((int)response.StatusCode is 418 or 429)
             {
                 var pause = response.Headers.RetryAfter?.Delta is { } retry && retry > TimeSpan.Zero

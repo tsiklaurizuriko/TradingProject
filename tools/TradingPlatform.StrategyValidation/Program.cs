@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using TradingPlatform.Application.Abstractions.MarketData;
+using TradingPlatform.Binance;
 using TradingPlatform.Backtesting.Validation;
 using TradingPlatform.Domain.Market;
 using TradingPlatform.Strategies.Engine;
@@ -217,7 +218,7 @@ static async Task<string[]> DiscoverUniverseAsync(HttpClient http, string cacheD
     var cache = Path.Combine(cacheDir, "universe.json");
     try
     {
-        using var response = await http.GetAsync("fapi/v1/exchangeInfo");
+        using var response = await BinanceHttpTransport.PublicGetAsync(http, "fapi/v1/exchangeInfo");
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync();
         using var doc = await JsonDocument.ParseAsync(stream);

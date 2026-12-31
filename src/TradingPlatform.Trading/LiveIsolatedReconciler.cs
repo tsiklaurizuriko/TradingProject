@@ -107,31 +107,70 @@ public sealed class LiveIsolatedReconciler
                 group => group.Key,
                 group => group.OrderByDescending(claim => claim.CreatedAt).First().BotId,
                 StringComparer.OrdinalIgnoreCase);
+        Guid? EntryBotOf(string key) =>
+            entryBySymbol.TryGetValue(key, out var filledBy) ? filledBy
+            : lastEntryBySymbol.TryGetValue(key, out var sentBy) ? sentBy
+            : null;
+
         var outsideMarks = new List<ExternalBook.OutsideMark>();
         foreach (var order in live.OpenOrders)
         {
-            ExternalBook.Note(outsideMarks, order.Symbol, order.ClientOrderId, order.Type, order.Status, order.CreatedAt);
+            ExternalBook.Note(outsideMarks, order.Symbol, order.ClientOrderId, order.Type, order.Status, order.CreatedAt, order.Side);
         }
 
         var openOnExchange = live.OpenPositions.Where(row => row.Quantity > 0m).Select(row => row.Symbol).ToArray();
         if (openOnExchange.Length > 0)
         {
-            outsideMarks.AddRange(await _store.GetOutsideBookMarksAsync(openOnExchange, now.AddDays(-7), cancellationToken));
+            outsideMarks.AddRange(await _store.GetOutsideBookMarksAsync(openOnExchange, now - ExternalBook.OpenMarkLookback, cancellationToken));
         }
 
-        var heldOutside = ExternalBook.HeldSymbols(openOnExchange, outsideMarks);
+        var heldOutside = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ownRows = new HashSet<Guid>();
+        foreach (var remote in live.OpenPositions.Where(row => row.Quantity > 0m))
+        {
+            var key = IsolatedOccupancy.CoinKey(remote.Symbol);
+            var entryAt = OpenEntryProof.ClaimedAt(claims, key);
+            foreach (var row in book.Where(row =>
+                row.Quantity > 0m
+                && string.Equals(IsolatedOccupancy.CoinKey(row.Symbol), key, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (OpenEntryProof.ClaimedAt(claims, key, row.BotId) is not null)
+                {
+                    ownRows.Add(row.Id);
+                    continue;
+                }
+
+                if (entryAt is null
+                    && await OpenEntryProof.TradeOpenedAtAsync(_store, row.BotId, key, row.OpenedAt, remote.Side, cancellationToken) is { } tradeAt)
+                {
+                    ownRows.Add(row.Id);
+                    entryAt = tradeAt;
+                }
+            }
+
+            if (!ExternalBook.BotKeepsOpen(entryAt, key, remote.Side, outsideMarks))
+            {
+                heldOutside.Add(key);
+            }
+        }
+
         var released = 0;
         foreach (var position in book.Where(position => position.Quantity > 0m).ToList())
         {
             var key = IsolatedOccupancy.CoinKey(position.Symbol);
-            if (!heldOutside.Contains(key))
+            if (!IsolatedOccupancy.IsOnExchange(key, live.OpenPositions))
             {
+                // Missing from the snapshot is not a hand position. The ghost check above retires it after its grace.
                 continue;
             }
 
-            if (entryBySymbol.TryGetValue(key, out var ownerId) && ownerId == position.BotId)
+            if (!heldOutside.Contains(key))
             {
-                continue;
+                if (ownRows.Contains(position.Id)
+                    || (EntryBotOf(key) is { } entryBot && running.Any(bot => bot.Id == entryBot)))
+                {
+                    continue;
+                }
             }
 
             position.Quantity = 0m;
@@ -145,7 +184,7 @@ public sealed class LiveIsolatedReconciler
 
             released++;
             _logger.LogInformation(
-                "Left {Symbol} with news or pump shorts. Bot {BotId} will not take it.",
+                "Left {Symbol} outside the bot book. Bot {BotId} will not take it.",
                 position.Symbol,
                 position.BotId);
         }
@@ -153,7 +192,8 @@ public sealed class LiveIsolatedReconciler
         var returned = 0;
         foreach (var position in book.Where(position => position.Quantity > 0m).ToList())
         {
-            if (!entryBySymbol.TryGetValue(IsolatedOccupancy.CoinKey(position.Symbol), out var entryId)
+            if (ownRows.Contains(position.Id)
+                || EntryBotOf(IsolatedOccupancy.CoinKey(position.Symbol)) is not { } entryId
                 || entryId == position.BotId)
             {
                 continue;
@@ -284,6 +324,11 @@ public sealed class LiveIsolatedReconciler
         var retiredOrders = 0;
         foreach (var order in await _store.GetRestingLiveProtectionAsync(cancellationToken))
         {
+            if (!live.OpenOrdersFresh)
+            {
+                break;
+            }
+
             if (ExternalBook.IsNewsOrPump(order.ClientOrderId))
             {
                 continue;

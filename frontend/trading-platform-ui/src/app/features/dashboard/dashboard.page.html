@@ -6,70 +6,201 @@
       <button class="btn sm" type="button" (click)="trading.refresh()">Reconnect</button>
     </section>
   }
-  <div class="dash-kpi">
+
+  <header class="dash-section">
+    <div>
+      <h2>Account</h2>
+    </div>
+  </header>
+  <div class="dash-money">
     <app-metric-card
       icon="wallet"
       label="Total Equity"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="formatUsd(equity())"
+      [value]="moneyKnown() ? formatUsd(equity()) : '—'"
       [sub]="liveWalletSub()"
       [subClass]="pnlClass(todaysPnL())"
     />
-  </div>
-  <div class="dash-kpi">
     <app-metric-card
       icon="briefcase"
       label="Available Balance"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="formatUsd(available())"
+      [value]="moneyKnown() ? formatUsd(available()) : '—'"
       [sub]="'Free USD-M USDT'"
     />
-  </div>
-  <div class="dash-kpi">
     <app-metric-card
       icon="trend"
       label="Today's PnL"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="signedMoney(todaysPnL())"
+      [value]="trading.overview() ? signedMoney(todaysPnL()) : '—'"
       [valueClass]="pnlClass(todaysPnL())"
-      [sub]="pct((todaysPnL() / Math.max(equity() || 1, 1)) * 100) + ' of equity'"
+      [sub]="trading.overview() ? pct((todaysPnL() / Math.max(equity() || 1, 1)) * 100) + ' of equity' : '—'"
       [subClass]="pnlClass(todaysPnL())"
     />
-  </div>
-  <div class="dash-kpi">
+    <app-metric-card
+      icon="bot"
+      label="All-time PnL"
+      [loading]="botHistory() === null && (!desksTried() || trading.loading())"
+      [value]="botHistory() ? knownSumText(botHistory()) : '—'"
+      [valueClass]="pnlClass(botHistory()?.value)"
+      [sub]="botHistory()?.pending ? knownSumNote(botHistory()) : 'All four bots'"
+      [subClass]="pnlClass(botHistory()?.value)"
+    />
     <app-metric-card
       icon="chart"
       label="Unrealized PnL"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="signedMoney(unrealized())"
+      [value]="trading.overview() ? signedMoney(unrealized()) : '—'"
       [valueClass]="pnlClass(unrealized())"
-      [sub]="modePositions().length + ' open position' + (modePositions().length === 1 ? '' : 's')"
+      [sub]="trading.overview() ? modePositions().length + ' open position' + (modePositions().length === 1 ? '' : 's') : '—'"
     />
   </div>
-  <div class="dash-kpi">
-    <app-goal-progress
-      [current]="monthlyPnL()"
-      [target]="ui.goalTarget()"
-    />
-  </div>
-  <article class="card dash-kpi status-kpi">
-    <div class="status-kpi-head">
-      <span class="metric-label">System Status</span>
-      <span class="badge" [class]="systemHealth().cls">
-        <span class="status-dot" [class.ok]="systemHealth().tone === 'ok'" [class.warn]="systemHealth().tone === 'warn'" [class.bad]="systemHealth().tone === 'bad'" [class.pulse]="systemHealth().tone === 'ok'"></span>
-        {{ systemHealth().label }}
-      </span>
-    </div>
-    <ul class="status-grid">
-      @for (item of systems(); track item.label) {
-        <li>
-          <span class="status-dot" [class.ok]="item.tone === 'ok'" [class.warn]="item.tone === 'warn'" [class.bad]="item.tone === 'bad'"></span>
-          <span>{{ item.label }}</span>
-        </li>
-      }
-    </ul>
-  </article>
 
+  <header class="dash-section">
+    <div>
+      <h2>Open now</h2>
+    </div>
+    <a class="tiny" routerLink="/positions">All positions →</a>
+  </header>
+  <div class="dash-book">
+    <app-ledger-book
+      [positions]="modePositions()"
+      [orders]="trading.workspaceOrders()"
+      [trades]="modeTrades()"
+    />
+  </div>
+
+  <header class="dash-section">
+    <div>
+      <h2>Desks</h2>
+    </div>
+    <a class="tiny" routerLink="/bots">Manage desks →</a>
+  </header>
+  <div class="dash-desks">
+    <article class="card desk-summary desk-link" routerLink="/bots" tabindex="0" role="link" (keydown.enter)="openByKey($event)" (keydown.space)="openByKey($event)">
+      <div class="desk-summary-head">
+        <strong>Chart Strategy Bot</strong>
+        <span class="desk-summary-meta">
+          <span class="badge" [class.badge-running]="runningBots() > 0" [class.badge-stopped]="runningBots() === 0">{{ trading.overview() ? runningBots() + ' running' : trading.restOk() === false ? 'Unknown' : 'Loading…' }}</span>
+          <span class="desk-go" aria-hidden="true">›</span>
+        </span>
+      </div>
+      <div class="desk-stats">
+        <div><span>Bots</span><strong>{{ trading.overview() ? modeBots().length : '—' }}</strong></div>
+        <div><span>Open</span><strong>{{ trading.overview() ? strategyOpenCount() : '—' }}</strong></div>
+        <div><span>Closed</span><strong>{{ botResult()?.closed ?? '—' }}</strong></div>
+        <div>
+          <span>Result</span>
+          <strong [class]="pnlClass(botResult()?.total)">{{ botResult() ? signedMoney(botResult()!.total) : '—' }}</strong>
+        </div>
+      </div>
+      <div class="desk-summary-actions" (click)="$event.stopPropagation()">
+        <button class="btn accent sm" type="button" [disabled]="!!busy() || !trading.idleWorkspaceBots().length" (click)="requestStartAll()">
+          {{ busy() === 'starting' ? 'Starting…' : 'Start all' }}
+        </button>
+        <button class="btn danger sm" type="button" [disabled]="!!busy() || !trading.runningWorkspaceBots().length" (click)="stopAll()">
+          {{ busy() === 'stopping' ? 'Stopping…' : 'Stop all' }}
+        </button>
+      </div>
+    </article>
+    <a class="card desk-summary desk-link" routerLink="/bots" [queryParams]="{ desk: 'news' }">
+      <div class="desk-summary-head">
+        <strong>News Trading Bot</strong>
+        <span class="desk-summary-meta">
+          <span class="badge" [class.badge-running]="newsDesk()?.running" [class.badge-stopped]="!newsDesk()?.running">
+            {{ deskBadge(newsDesk()?.running, 'Running') }}
+          </span>
+          <span class="desk-go" aria-hidden="true">›</span>
+        </span>
+      </div>
+      <div class="desk-stats">
+        <div><span>Open</span><strong>{{ newsFigures()?.open ?? '—' }}</strong></div>
+        <div><span>Open PnL</span><strong [class]="pnlClass(newsFigures()?.openPnl?.value)" [title]="knownSumNote(newsFigures()?.openPnl)">{{ knownSumText(newsFigures()?.openPnl) }}</strong></div>
+        <div><span>Closed</span><strong>{{ newsFigures()?.closed ?? '—' }}</strong></div>
+        <div><span>Result</span><strong [class]="pnlClass(newsFigures()?.result?.value)" [title]="knownSumNote(newsFigures()?.result)">{{ knownSumText(newsFigures()?.result) }}</strong></div>
+      </div>
+    </a>
+    <a class="card desk-summary desk-link" routerLink="/bots" [queryParams]="{ desk: 'pump' }">
+      <div class="desk-summary-head">
+        <strong>Pump Short Bot</strong>
+        <span class="desk-summary-meta">
+          <span class="badge" [class.badge-running]="pumpDesk()?.enabled" [class.badge-stopped]="!pumpDesk()?.enabled">
+            {{ deskBadge(pumpDesk()?.enabled, 'Scanning') }}
+          </span>
+          <span class="desk-go" aria-hidden="true">›</span>
+        </span>
+      </div>
+      <div class="desk-stats">
+        <div><span>Open</span><strong>{{ pumpFigures()?.open ?? '—' }}</strong></div>
+        <div><span>Waiting</span><strong>{{ pumpFigures()?.waiting ?? '—' }}</strong></div>
+        <div><span>Closed</span><strong>{{ pumpFigures()?.closed ?? '—' }}</strong></div>
+        <div><span>Result</span><strong [class]="pnlClass(pumpFigures()?.result?.value)" [title]="knownSumNote(pumpFigures()?.result)">{{ knownSumText(pumpFigures()?.result) }}</strong></div>
+      </div>
+    </a>
+    <a class="card desk-summary desk-link" routerLink="/bots" [queryParams]="{ desk: 'funding' }">
+      <div class="desk-summary-head">
+        <strong>Collect Funding Bot</strong>
+        <span class="desk-summary-meta">
+          <span class="badge" [class.badge-running]="fundingDesk()?.enabled" [class.badge-stopped]="!fundingDesk()?.enabled">
+            {{ deskBadge(fundingDesk()?.enabled, 'Scanning') }}
+          </span>
+          <span class="desk-go" aria-hidden="true">›</span>
+        </span>
+      </div>
+      <div class="desk-stats">
+        <div><span>Open</span><strong>{{ fundingFigures()?.open ?? '—' }}</strong></div>
+        <div><span>Waiting</span><strong>{{ fundingFigures()?.waiting ?? '—' }}</strong></div>
+        <div><span>Closed</span><strong>{{ fundingFigures()?.closed ?? '—' }}</strong></div>
+        <div><span>Result</span><strong [class]="pnlClass(fundingFigures()?.result?.value)" [title]="knownSumNote(fundingFigures()?.result)">{{ knownSumText(fundingFigures()?.result) }}</strong></div>
+      </div>
+    </a>
+  </div>
+
+  <header class="dash-section">
+    <div>
+      <h2>Risk and results</h2>
+    </div>
+    <a class="tiny" routerLink="/performance">Full results →</a>
+  </header>
+  <div class="dash-account">
+    @if (moneyKnown()) {
+      <app-allocation-chart [availableAbs]="available()" [usedAbs]="usedMargin()" [pnlAbs]="unrealized()" />
+    } @else {
+      <div class="skel" style="height:100%"></div>
+    }
+  </div>
+  <div class="dash-pnl">
+    @if (chartDays() || trading.overview()) {
+      <app-pnl-chart [trades]="modeTrades()" [days]="chartDays()" [extraToday]="chartDays() ? 0 : unrealized()" />
+    } @else {
+      <div class="skel" style="height:100%"></div>
+    }
+  </div>
+  <div class="dash-risk">
+    @if (trading.overview()) {
+    <app-risk-overview
+      [showBook]="false"
+      [risk]="trading.risk()"
+      [strategies]="trading.strategies()"
+      [available]="available()"
+      [todaysPnL]="todaysPnL()"
+      [positions]="modePositions()"
+      [bots]="modeBots()"
+      [consecutiveLosses]="consecutiveLosses()"
+      [locked]="riskLocked()"
+      [strategyResults]="strategyResults()"
+    />
+    } @else {
+      <div class="skel" style="height:100%"></div>
+    }
+  </div>
+
+  <header class="dash-section">
+    <div>
+      <h2>Market</h2>
+    </div>
+    <a class="tiny" routerLink="/trading">Open trading →</a>
+  </header>
   <article class="panel panel-fill chart-panel dash-chart">
     <div class="chart-head">
       <div class="chart-id">
@@ -100,7 +231,6 @@
       />
     }
   </article>
-
   <div class="dash-watch">
     <app-market-watchlist
       [quotes]="trading.markets()"
@@ -111,287 +241,14 @@
       (select)="selectSymbol($event)"
     />
   </div>
-
-  <section class="panel dash-controls">
-    <div class="cluster">
-      <button class="btn success" type="button" routerLink="/bots">Start a Bot</button>
-      <button
-        class="btn accent"
-        type="button"
-        [disabled]="!!busy || !trading.idleWorkspaceBots().length"
-        (click)="requestStartAll()"
-      >{{ busy === 'starting' ? 'Starting…' : 'Start All Bots' }}</button>
-      <button class="btn danger" type="button" [disabled]="!!busy || !trading.runningWorkspaceBots().length" (click)="stopAll()">
-        {{ busy === 'stopping' ? 'Stopping…' : 'Stop All Bots' }}
-      </button>
-    </div>
-    <div class="cluster">
-      <button class="btn secondary" type="button" disabled title="Pause is not implemented; use Stop">Pause</button>
-      <button class="btn secondary" type="button" disabled title="Restart does not auto-start coins">Restart</button>
-    </div>
-    <div class="cluster">
-      <a class="btn ghost" routerLink="/risk">Configure</a>
-    </div>
-  </section>
-
-  <div class="dash-bots">
-    <app-bot-table title="Live Bots" [bots]="activeBots()" [positions]="modePositions()" [signals]="trading.workspaceSignals()" (start)="startBot($event)" (stop)="stopBot($event)" />
-  </div>
-  <section class="panel dash-news dash-pump">
-    <div class="section-head">
-      <h2>Pump shorts</h2>
-      <div class="section-head-meta">
-        <span class="badge" [class.badge-running]="pumpScanning()" [class.badge-stopped]="!pumpScanning()">
-          {{ pumpScanning() ? 'Scanning' : 'Off' }}
-        </span>
-        @if (pumpDesk()?.lastScanUtc) {
-          <span class="tiny">Last scan {{ when(pumpDesk()!.lastScanUtc) }}</span>
-        }
-        <a class="tiny" routerLink="/pump-shorts">View all</a>
-      </div>
-    </div>
-    <div class="tabs pump-tabs" role="tablist">
-      <button type="button" [class.is-on]="pumpTab() === 'open'" (click)="pumpTab.set('open')">Open ({{ pumpOpen().length }})</button>
-      <button type="button" [class.is-on]="pumpTab() === 'waiting'" (click)="pumpTab.set('waiting')">Waiting ({{ pumpWaiting().length }})</button>
-      <button type="button" [class.is-on]="pumpTab() === 'history'" (click)="pumpTab.set('history')">History ({{ pumpHistory().length }})</button>
-    </div>
-    <div class="table-scroll">
-        @if (pumpTab() === 'open') {
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Coin</th>
-                <th>Side</th>
-                <th class="num">Entry</th>
-                <th class="num">Mark</th>
-                <th class="num">Qty</th>
-                <th class="num">PnL</th>
-                <th>High</th>
-                <th>Opened</th>
-              </tr>
-            </thead>
-            <tbody>
-              @if (!pumpOpen().length) {
-                <tr><td colspan="8" class="tiny">No pump short is open.</td></tr>
-              }
-              @for (row of pumpOpen(); track row.coin + row.openedAt) {
-                <tr>
-                  <td><strong>{{ row.coin }}</strong></td>
-                  <td><span class="badge badge-short">Short</span></td>
-                  <td class="num">{{ price(row.entry) }}</td>
-                  <td class="num">{{ price(row.mark) }}</td>
-                  <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                  <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
-                  <td class="num">{{ price(row.pumpHigh) }}</td>
-                  <td>{{ when(row.openedAt) }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        } @else if (pumpTab() === 'waiting') {
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Coin</th>
-                <th>Status</th>
-                <th class="num">Price</th>
-                <th class="num">High</th>
-                <th>Why it is waiting</th>
-                <th>Time left</th>
-                <th>Seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              @if (!pumpWaiting().length) {
-                <tr><td colspan="7" class="tiny">No coin is waiting for a short.</td></tr>
-              }
-              @for (row of pumpWaiting(); track row.coin) {
-                <tr>
-                  <td><strong>{{ row.coin }}</strong></td>
-                  <td><span class="badge badge-paused">{{ orderLabel(row.orderState) }}</span></td>
-                  <td class="num">{{ price(row.entry) }}</td>
-                  <td class="num">{{ price(row.pumpHigh) }}</td>
-                  <td class="pump-detail">{{ riseLine(row) }}. {{ row.reason }}</td>
-                  <td class="nowrap">{{ timeLeft(row.validUntil) }}</td>
-                  <td>{{ when(row.at) }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        } @else {
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>Coin</th>
-                <th class="num">Entry</th>
-                <th class="num">Qty</th>
-                <th class="num">Result</th>
-                <th>Detail</th>
-                <th>Opened</th>
-              </tr>
-            </thead>
-            <tbody>
-              @if (!pumpHistory().length) {
-                <tr><td colspan="6" class="tiny">No pump short has closed yet.</td></tr>
-              }
-              @for (row of pumpHistory(); track row.coin + row.openedAt) {
-                <tr>
-                  <td><strong>{{ row.coin }}</strong></td>
-                  <td class="num">{{ price(row.entry) }}</td>
-                  <td class="num">{{ row.quantity ? price(row.quantity) : '—' }}</td>
-                  <td class="num" [class]="row.pnlKnown ? pnlClass(row.pnl) : ''">{{ pumpResult(row) }}</td>
-                  <td class="pump-detail">{{ row.closeReason || 'Closed' }}</td>
-                  <td>{{ when(row.openedAt) }}</td>
-                </tr>
-              }
-            </tbody>
-          </table>
-        }
-    </div>
-  </section>
-  <section class="panel dash-news">
-    <div class="section-head">
-      <h2>News</h2>
-      <div class="section-head-meta">
-        <span class="badge" [class.badge-running]="newsDesk()?.running" [class.badge-stopped]="!newsDesk()?.running">
-          {{ newsDesk()?.running ? 'Running' : 'Stopped' }}
-        </span>
-        <a class="tiny" routerLink="/news">View all</a>
-      </div>
-    </div>
-    <div class="tabs pump-tabs" role="tablist">
-      <button type="button" [class.is-on]="newsTab() === 'decisions'" (click)="newsTab.set('decisions')">Decisions ({{ newsRows().length }})</button>
-      <button type="button" [class.is-on]="newsTab() === 'signals'" (click)="newsTab.set('signals')">Signals ({{ newsSignals().length }})</button>
-      <button type="button" [class.is-on]="newsTab() === 'open'" (click)="newsTab.set('open')">Open ({{ newsOpen().length }})</button>
-      <button type="button" [class.is-on]="newsTab() === 'history'" (click)="newsTab.set('history')">History ({{ newsHistory().length }})</button>
-    </div>
-    <div class="table-scroll">
-      @if (newsTab() === 'open') {
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Coin</th>
-              <th>Side</th>
-              <th class="num">Entry</th>
-              <th class="num">Stop</th>
-              <th class="num">Target</th>
-              <th class="num">PnL</th>
-              <th>Opened</th>
-            </tr>
-          </thead>
-          <tbody>
-            @if (!newsOpen().length) {
-              <tr><td colspan="7" class="tiny">No news position is open.</td></tr>
-            }
-            @for (row of newsOpen(); track row.requestedAt + row.coin) {
-              <tr>
-                <td><strong>{{ row.coin }}</strong></td>
-                <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ row.side === 'SHORT' ? 'Short' : 'Long' }}</span></td>
-                <td class="num">{{ price(row.entry) }}</td>
-                <td class="num">{{ price(row.stopLoss) }}</td>
-                <td class="num">{{ price(row.takeProfit) }}</td>
-                <td class="num" [class]="pnlClass(row.unrealizedPnl ?? 0)">{{ row.unrealizedPnl == null ? '—' : signedMoney(row.unrealizedPnl) }}</td>
-                <td>{{ when(row.filledAt || row.requestedAt) }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      } @else if (newsTab() === 'history') {
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Coin</th>
-              <th>Side</th>
-              <th class="num">Result</th>
-              <th>Exit</th>
-              <th>News</th>
-              <th>Opened</th>
-            </tr>
-          </thead>
-          <tbody>
-            @if (!newsHistory().length) {
-              <tr><td colspan="6" class="tiny">No news order has closed or been rejected yet.</td></tr>
-            }
-            @for (row of newsHistory(); track row.requestedAt + row.coin) {
-              <tr>
-                <td><strong>{{ row.coin }}</strong></td>
-                <td><span class="badge" [class.badge-long]="row.side === 'LONG'" [class.badge-short]="row.side === 'SHORT'">{{ row.side === 'SHORT' ? 'Short' : 'Long' }}</span></td>
-                <td class="num" [class]="pnlClass(row.realizedPnl ?? 0)">{{ row.filledAt && row.realizedPnl != null ? signedMoney(row.realizedPnl) : '—' }}</td>
-                <td><span class="badge" [class]="newsExitClass(row)">{{ newsExitLabel(row) }}</span></td>
-                <td class="news-detail" [title]="row.headline">{{ row.headline }}</td>
-                <td>{{ when(row.requestedAt) }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      } @else {
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Coin</th>
-              <th>Decision</th>
-              <th>Detail</th>
-              <th>Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            @if (!newsList().length) {
-              <tr>
-                <td colspan="4" class="tiny">{{ newsTab() === 'signals' ? 'No long or short signal yet.' : 'No news decision yet.' }}</td>
-              </tr>
-            }
-            @for (row of newsList(); track row.coin + row.at + row.headline) {
-              <tr>
-                <td><strong>{{ row.coin && row.coin !== 'UNKNOWN' ? row.coin : '—' }}</strong></td>
-                <td>
-                  <span class="badge" [class.badge-long]="row.verdict === 'LONG'" [class.badge-short]="row.verdict === 'SHORT'" [class.badge-stopped]="row.verdict !== 'LONG' && row.verdict !== 'SHORT'">
-                    {{ newsVerdict(row) }}
-                  </span>
-                  <span class="tiny" style="margin-left:8px">{{ orderLabel(row.orderState) }}</span>
-                </td>
-                <td class="news-detail" [title]="row.why || row.headline">{{ row.headline }}</td>
-                <td>{{ when(row.at) }}</td>
-              </tr>
-            }
-          </tbody>
-        </table>
-      }
-    </div>
-  </section>
-  <div class="dash-book">
-    <app-ledger-book
-      [positions]="modePositions()"
-      [orders]="trading.workspaceOrders()"
-      [trades]="modeTrades()"
-    />
-  </div>
-  <div class="dash-account">
-    <app-allocation-chart [availableAbs]="available()" [usedAbs]="usedMargin()" [pnlAbs]="unrealized()" />
-  </div>
-  <div class="dash-pnl">
-    <app-pnl-chart [trades]="modeTrades()" [days]="chartDays()" [extraToday]="chartDays() ? 0 : unrealized()" />
-  </div>
-  <div class="dash-risk">
-    <app-risk-overview
-      [risk]="trading.risk()"
-      [strategies]="trading.strategies()"
-      [available]="available()"
-      [todaysPnL]="todaysPnL()"
-      [positions]="modePositions()"
-      [bots]="modeBots()"
-      [consecutiveLosses]="consecutiveLosses()"
-      [locked]="riskLocked()"
-      [strategyResults]="strategyResults()"
-    />
-  </div>
 </div>
 <app-confirm-modal
   [open]="confirmStartAll()"
   [title]="startAllTitle()"
   [message]="startAllMessage()"
   [warning]="startAllWarning()"
-  [confirmLabel]="isLive() ? 'Enable live entries' : 'Start All Bots'"
-  [danger]="isLive()"
+  [confirmLabel]="'Start All Bots'"
+  [danger]="true"
   (cancel)="confirmStartAll.set(false)"
   (confirm)="startAll()"
 />

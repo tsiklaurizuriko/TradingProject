@@ -6,17 +6,22 @@ namespace TradingPlatform.Application.Trading;
 public static class ExternalBook
 {
     public const string StandDown =
-        "This coin is open from news, pump shorts, or funding take. This bot will not take it.";
+        "This coin is open from news, pump shorts, funding take, or Binance. This bot will not take it.";
 
     public const string PumpBook = "Pump Shorts";
     public const string NewsBook = "News";
     public const string FundingBook = "Funding Take";
+    public const string ManualBook = "Binance";
+
+    /// <summary>How far back an open coin keeps news, pump, funding, hand, and bot entry marks.</summary>
+    public static readonly TimeSpan OpenMarkLookback = TimeSpan.FromDays(60);
 
     public static bool IsExternalSource(string? source) =>
-        source is PumpBook or NewsBook or FundingBook;
+        source is PumpBook or NewsBook or FundingBook or ManualBook;
 
     /// <summary>
-    /// The desk that opened the coin. A pump or news client id wins. A held coin with no id still stays out of every bot.
+    /// The book that opened the coin. A pump, news, or funding client id wins. A hand fill is Binance.
+    /// A held coin with no id still stays out of every bot.
     /// </summary>
     public static string BookLabel(string symbol, IEnumerable<OutsideMark> marks)
     {
@@ -24,7 +29,7 @@ public static class ExternalBook
         OutsideMark? latest = null;
         foreach (var mark in marks)
         {
-            if (mark.BotEntry || mark.Manual)
+            if (mark.BotEntry)
             {
                 continue;
             }
@@ -40,6 +45,11 @@ public static class ExternalBook
             }
         }
 
+        if (latest?.Manual == true)
+        {
+            return ManualBook;
+        }
+
         var id = latest?.ClientOrderId ?? "";
         if (id.StartsWith("news-", StringComparison.OrdinalIgnoreCase))
         {
@@ -51,12 +61,69 @@ public static class ExternalBook
             return FundingBook;
         }
 
-        return PumpBook;
+        if (id.StartsWith("pump-", StringComparison.OrdinalIgnoreCase))
+        {
+            return PumpBook;
+        }
+
+        return ManualBook;
+    }
+
+    /// <summary>True when the live side matches the desk that opened the coin.</summary>
+    public static bool SameSide(string expected, string live)
+    {
+        static string Norm(string side) =>
+            side is "Buy" or "BUY" or "Long" or "LONG" ? "Long"
+            : side is "Sell" or "SELL" or "Short" or "SHORT" ? "Short"
+            : side.Trim();
+
+        return string.Equals(Norm(expected), Norm(live), StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
-    /// <paramref name="Manual"/> marks a fill placed by hand in the Binance app or web. It keeps a round trip out of
-    /// every bot book, but does not make a bot stand down on the coin.
+    /// The desk may manage the live position only while the side matches and the size has not grown past what it opened.
+    /// A smaller size is a partial close of the same ticket.
+    /// </summary>
+    public static bool DeskOwnsPosition(string expectedSide, decimal expectedQuantity, string liveSide, decimal liveQuantity)
+    {
+        if (liveQuantity <= 0m || !SameSide(expectedSide, liveSide))
+        {
+            return false;
+        }
+
+        return expectedQuantity <= 0m || liveQuantity <= expectedQuantity * 1.02m;
+    }
+
+    /// <summary>An order from a bot, another desk, or Binance means this desk must leave the coin alone.</summary>
+    public static bool ForeignOrder(string deskPrefix, string? clientOrderId)
+    {
+        if (string.IsNullOrWhiteSpace(clientOrderId) || string.IsNullOrWhiteSpace(deskPrefix))
+        {
+            return false;
+        }
+
+        return !clientOrderId.StartsWith(deskPrefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool DeskMayManage(
+        string deskPrefix,
+        string expectedSide,
+        decimal expectedQuantity,
+        string liveSide,
+        decimal liveQuantity,
+        IEnumerable<string?> openClientOrderIds)
+    {
+        if (!DeskOwnsPosition(expectedSide, expectedQuantity, liveSide, liveQuantity))
+        {
+            return false;
+        }
+
+        return !openClientOrderIds.Any(id => ForeignOrder(deskPrefix, id));
+    }
+
+    /// <summary>
+    /// <paramref name="Manual"/> marks a fill placed by hand in the Binance app or web. The open coin stays out of
+    /// every bot book, and a bot on that coin stands down.
     /// </summary>
     public readonly record struct OutsideMark(
         string Symbol,
@@ -118,7 +185,7 @@ public static class ExternalBook
     }
 
     /// <summary>
-    /// Open coins whose latest relevant order is a news or pump-short order.
+    /// Open coins whose latest relevant order is a news, pump, funding, or hand fill.
     /// A newer filled bot entry (client id starting with L) keeps the coin with that bot.
     /// </summary>
     public static IReadOnlySet<string> HeldSymbols(IEnumerable<string> openSymbols, IEnumerable<OutsideMark> marks)
@@ -128,7 +195,7 @@ public static class ExternalBook
             .Select(symbol => symbol.Trim().ToUpperInvariant())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var held = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var group in marks.Where(mark => !mark.Manual).GroupBy(mark => mark.Symbol.Trim().ToUpperInvariant()))
+        foreach (var group in marks.GroupBy(mark => mark.Symbol.Trim().ToUpperInvariant()))
         {
             if (!open.Contains(group.Key))
             {
@@ -159,6 +226,41 @@ public static class ExternalBook
         }
 
         return held;
+    }
+
+    /// <summary>
+    /// A bot keeps the open coin only when it placed the entry and no later news, pump, funding, or hand fill took it.
+    /// </summary>
+    public static bool BotKeepsOpen(DateTimeOffset? botEntryAt, string symbol, IEnumerable<OutsideMark> marks)
+    {
+        if (botEntryAt is null)
+        {
+            return false;
+        }
+
+        return !HeldSymbols([symbol], marks).Contains(symbol.Trim().ToUpperInvariant());
+    }
+
+    /// <summary>
+    /// Same question for a coin whose live side is known. A hand fill against that side only made the position
+    /// smaller, so the bot that opened it still owns it. Any other later fill takes the coin out of the bot book.
+    /// </summary>
+    public static bool BotKeepsOpen(DateTimeOffset? botEntryAt, string symbol, string? liveSide, IEnumerable<OutsideMark> marks)
+    {
+        if (botEntryAt is not { } entry)
+        {
+            return false;
+        }
+
+        var key = symbol.Trim();
+        return !marks.Any(mark =>
+            !mark.BotEntry
+            && mark.At >= entry
+            && string.Equals(mark.Symbol.Trim(), key, StringComparison.OrdinalIgnoreCase)
+            && !(mark.Manual
+                && !string.IsNullOrWhiteSpace(mark.Side)
+                && !string.IsNullOrWhiteSpace(liveSide)
+                && !SameSide(mark.Side, liveSide)));
     }
 
     /// <summary>A round trip that opened with a news or pump order is not that bot's trade.</summary>

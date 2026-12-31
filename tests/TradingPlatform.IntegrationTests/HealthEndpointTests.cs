@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Headers;
 using FluentAssertions;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using TradingPlatform.Application.Abstractions;
 using TradingPlatform.Domain.Identity;
 using Xunit;
@@ -15,8 +17,27 @@ public sealed class HealthEndpointTests : IClassFixture<WebApplicationFactory<Pr
 
     public HealthEndpointTests(WebApplicationFactory<Program> factory)
     {
-        _factory = factory.WithWebHostBuilder(_ => { });
+        // These tests read the local settings and database. A background worker must never run here: it could trade.
+        _factory = factory.WithWebHostBuilder(builder => builder.ConfigureTestServices(services =>
+        {
+            foreach (var worker in services.Where(IsPlatformWorker).ToList())
+            {
+                services.Remove(worker);
+            }
+        }));
     }
+
+    [Fact]
+    public void No_platform_worker_runs_in_the_test_host() =>
+        _factory.Services.GetServices<IHostedService>()
+            .Select(service => service.GetType().FullName)
+            .Should().NotContain(name => name!.StartsWith("TradingPlatform."));
+
+    private static bool IsPlatformWorker(ServiceDescriptor service) =>
+        service.ServiceType == typeof(IHostedService)
+        && !service.IsKeyedService
+        && (service.ImplementationType ?? service.ImplementationInstance?.GetType() ?? service.ImplementationFactory?.Method.DeclaringType)
+            ?.Assembly.GetName().Name?.StartsWith("TradingPlatform.") == true;
 
     [Fact]
     public async Task Live_health_endpoint_returns_success()

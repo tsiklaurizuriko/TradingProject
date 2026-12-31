@@ -4,6 +4,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TradingPlatform.Binance;
 using TradingPlatform.Backtesting;
 using TradingPlatform.Backtesting.Validation;
 using TradingPlatform.Domain.Market;
@@ -381,7 +382,7 @@ internal static class MicrostructureAudit
         var url = $"futures/data/openInterestHist?symbol=BTCUSDT&period=1h&startTime={start}&endTime={end}&limit=500";
         try
         {
-            using var response = await http.GetAsync(url);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, url);
             var body = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode)
             {
@@ -410,7 +411,7 @@ internal static class MicrostructureAudit
         foreach (var day in new[] { "2023-06-01", "2024-03-15", "2024-03-31", "2025-01-01" })
         {
             var url = $"data/futures/um/daily/liquidationSnapshot/BTCUSDT/BTCUSDT-liquidationSnapshot-{day}.zip";
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, url, HttpCompletionOption.ResponseHeadersRead);
             notes.Add($"liquidation {day} status {(int)response.StatusCode}.");
         }
 
@@ -424,7 +425,7 @@ internal static class MicrostructureAudit
         foreach (var day in new[] { "2022-01-01", "2022-06-01", "2022-12-01", "2023-01-01" })
         {
             var url = $"data/futures/um/daily/bookDepth/BTCUSDT/BTCUSDT-bookDepth-{day}.zip";
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, url, HttpCompletionOption.ResponseHeadersRead);
             if (response.StatusCode == HttpStatusCode.OK)
             {
                 found.Add(day);
@@ -467,7 +468,7 @@ internal static class MicrostructureAudit
                 }
 
                 var url = $"data/futures/um/daily/bookDepth/{symbol}/{symbol}-bookDepth-{stamp}.zip";
-                using var response = await http.GetAsync(url);
+                using var response = await BinanceHttpTransport.PublicGetAsync(http, url);
                 if (!response.IsSuccessStatusCode)
                 {
                     return;

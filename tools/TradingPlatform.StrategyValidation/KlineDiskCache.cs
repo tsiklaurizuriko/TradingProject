@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using TradingPlatform.Binance;
 using TradingPlatform.Domain.Market;
 
 namespace TradingPlatform.StrategyValidation;
@@ -117,7 +118,7 @@ internal static class KlineDiskCache
             cancellationToken.ThrowIfCancellationRequested();
             var remaining = Math.Min(page, cap - candles.Count);
             var url = $"fapi/v1/klines?symbol={symbol}&interval={timeframe}&startTime={cursor}&endTime={endMs}&limit={remaining}";
-            using var response = await http.GetAsync(url, cancellationToken);
+            using var response = await BinanceHttpTransport.PublicGetAsync(http, url, cancellationToken);
             response.EnsureSuccessStatusCode();
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);

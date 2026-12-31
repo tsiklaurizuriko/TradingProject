@@ -20,28 +20,44 @@ export class TradingHubService implements OnDestroy {
       .withUrl(environment.hubUrl, {
         accessTokenFactory: () => this.auth.accessToken() ?? '',
       })
-      .withAutomaticReconnect()
+      // The default policy gives up after four tries; an API restart takes longer than that.
+      .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (retry) => [0, 2_000, 10_000][retry.previousRetryCount] ?? 30_000 })
       .build();
-    this.connection.on('ticker', (payload: { symbol: string; price: number; timestamp: string }) => {
+    const connection = this.connection;
+    connection.on('ticker', (payload: { symbol: string; price: number; timestamp: string }) => {
       this.trading.applyTicker(payload.symbol, payload.price, payload.timestamp);
     });
-    this.connection.on('overview', (payload: PortfolioDto) => {
+    connection.on('overview', (payload: PortfolioDto) => {
       this.trading.applyOverview(payload);
     });
-    this.connection.onreconnecting(() => this.connected.set(false));
-    this.connection.onreconnected(() => this.connected.set(true));
-    this.connection.onclose(() => this.connected.set(false));
-    await this.connection.start();
-    this.connected.set(true);
+    connection.onreconnecting(() => this.connected.set(false));
+    connection.onreconnected(() => this.connected.set(true));
+    connection.onclose(() => {
+      if (this.connection === connection) {
+        this.connected.set(false);
+        this.connection = null;
+      }
+    });
+    try {
+      await connection.start();
+    } catch (error) {
+      // A dead connection must not block the next connect().
+      if (this.connection === connection) {
+        this.connection = null;
+      }
+      throw error;
+    }
+    this.connected.set(this.connection === connection);
   }
 
   async disconnect(): Promise<void> {
-    if (!this.connection) {
+    const connection = this.connection;
+    if (!connection) {
       return;
     }
-    await this.connection.stop();
     this.connection = null;
     this.connected.set(false);
+    await connection.stop();
   }
 
   ngOnDestroy(): void {

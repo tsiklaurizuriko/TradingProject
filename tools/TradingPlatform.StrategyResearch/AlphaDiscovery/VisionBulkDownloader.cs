@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using System.Xml.Linq;
+using TradingPlatform.Binance;
 
 namespace TradingPlatform.StrategyResearch.AlphaDiscovery;
 
@@ -276,7 +277,7 @@ public static class VisionBulkDownloader
         {
             try
             {
-                using var response = await http.GetAsync(Files + key, ct);
+                using var response = await BinanceHttpTransport.PublicGetAsync(http, Files + key, ct);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
                     return false;

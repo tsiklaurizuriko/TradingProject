@@ -12,6 +12,7 @@ using TradingPlatform.Application;
 using TradingPlatform.Application.Abstractions.MarketData;
 using TradingPlatform.Backtesting;
 using TradingPlatform.Binance;
+using TradingPlatform.Bots;
 using TradingPlatform.Execution;
 using TradingPlatform.Infrastructure;
 using TradingPlatform.MarketData;
@@ -49,7 +50,8 @@ public static class ServiceCollectionExtensions
 
         services.AddHealthChecks()
             .AddCheck("self", () => HealthCheckResult.Healthy(), tags: ["live", "ready"])
-            .AddCheck<ComponentHealthCheck>("trading-components", tags: ["ready"]);
+            .AddCheck<ComponentHealthCheck>("trading-components", tags: ["ready"])
+            .AddCheck<DatabaseHealthCheck>(DatabaseHealthCheck.Name, tags: ["ready"]);
 
         services.AddApplication(configuration);
         services.AddInfrastructure(configuration);

@@ -1,8 +1,10 @@
 import { Component, computed, inject, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { map } from 'rxjs';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, StartBotsResult, StopBotsResult, botStatus, modeBadge, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, StartBotsResult, StopBotsResult, botBookResult, botStatus, modeBadge, signedMoney } from '../../core/trading/trading.models';
 import { ratingFor, ratingSortValue, starText, verdictLabel } from '../../core/trading/strategy-ratings';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
@@ -10,10 +12,14 @@ import { IconComponent } from '../../shared/icon/icon';
 import { ListQuery, compareValues } from '../../shared/lists/list-query';
 import { SortBtnComponent } from '../../shared/lists/list-tools';
 import { ConfirmModalComponent, StatusBadgeComponent } from '../../shared/ui/ui-kit';
+import { FundingTakePage } from '../research/funding-take.page';
+import { NewsPage } from '../research/news.page';
+import { PumpShortsPage } from '../research/pump-shorts.page';
+import { DeskBoardComponent, DeskId, parseDesk } from './desk-board';
 
 @Component({
   selector: 'app-bots-page',
-  imports: [RouterLink, StatusBadgeComponent, FormsModule, ConfirmModalComponent, IconComponent, SortBtnComponent],
+  imports: [RouterLink, StatusBadgeComponent, FormsModule, ConfirmModalComponent, IconComponent, SortBtnComponent, DeskBoardComponent, NewsPage, PumpShortsPage, FundingTakePage],
   templateUrl: './bots.page.html',
   styleUrl: './bots.page.scss',
 })
@@ -21,13 +27,19 @@ export class BotsPage {
   readonly trading = inject(TradingService);
   readonly ui = inject(UiStateService);
   private readonly toast = inject(ToastService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  readonly desk = toSignal(
+    this.route.queryParamMap.pipe(map((params) => parseDesk(params.get('desk')))),
+    { initialValue: parseDesk(this.route.snapshot.queryParamMap.get('desk')) },
+  );
   readonly botStatus = botStatus;
   readonly modeBadge = modeBadge;
   readonly signedMoney = signedMoney;
-  busy = false;
-  busyId: string | null = null;
-  busyGroup: string | null = null;
-  groupAction: 'start' | 'stop' | null = null;
+  readonly busy = signal(false);
+  readonly busyIds = signal<ReadonlySet<string>>(new Set());
+  readonly busyGroup = signal<string | null>(null);
+  readonly groupAction = signal<'start' | 'stop' | null>(null);
   readonly confirmGroup = signal<{ key: string; name: string } | null>(null);
   readonly strategyId = signal(this.ui.preferredStrategyId());
   readonly coinQuery = signal('');
@@ -36,6 +48,13 @@ export class BotsPage {
   readonly createOpen = signal(false);
 
   readonly bots = computed(() => this.trading.workspaceBots());
+  readonly bookResult = computed(() => {
+    const snap = this.trading.performance();
+    if (!snap || snap.mode !== this.ui.workspace()) {
+      return null;
+    }
+    return botBookResult(snap.strategyResults);
+  });
   readonly list = new ListQuery();
   readonly strategyGroups = computed(() => {
     const groups = new Map<string, { key: string; name: string; bots: BotDto[] }>();
@@ -81,6 +100,13 @@ export class BotsPage {
     return rows.sort((a, b) => ratingSortValue(b.templateKey) - ratingSortValue(a.templateKey) || a.name.localeCompare(b.name));
   });
   readonly ratingFor = ratingFor;
+
+  selectDesk(desk: DeskId): void {
+    void this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { desk: desk === 'strategy' ? null : desk },
+    });
+  }
 
   bookLabel(bot: { strategyId?: string; riskProfileName?: string } | undefined): string {
     const row = this.trading.strategies().find((item) => item.id === bot?.strategyId);
@@ -190,7 +216,7 @@ export class BotsPage {
       this.toast.show('No coins', 'Mark at least one coin that does not already have this combination.', 'error');
       return;
     }
-    this.busy = true;
+    this.busy.set(true);
     try {
       const result = await this.trading.createWorkspaceBots(strategy.id, strategy.riskProfileId || '00000000-0000-0000-0000-000000000000', symbols);
       this.selected.set(new Set());
@@ -206,7 +232,7 @@ export class BotsPage {
     } catch (error) {
       this.toast.show('Create blocked', apiMessage(error), 'error');
     } finally {
-      this.busy = false;
+      this.busy.set(false);
     }
   }
 
@@ -222,27 +248,39 @@ export class BotsPage {
   }
 
   async start(bot: BotDto): Promise<void> {
-    this.busyId = bot.id;
+    this.markBusy(bot.id, true);
     try {
       await this.trading.startWorkspaceBot(bot);
       await this.trading.refresh();
     } catch (error) {
       this.toast.show('Start blocked', error instanceof Error ? error.message : 'Could not start this bot.', 'error');
     } finally {
-      this.busyId = null;
+      this.markBusy(bot.id, false);
     }
   }
 
   async stop(bot: BotDto): Promise<void> {
-    this.busyId = bot.id;
+    this.markBusy(bot.id, true);
     try {
       await this.trading.stopWorkspaceBot(bot);
       await this.trading.refresh();
     } catch (error) {
       this.toast.show('Stop blocked', error instanceof Error ? error.message : 'Could not stop this bot.', 'error');
     } finally {
-      this.busyId = null;
+      this.markBusy(bot.id, false);
     }
+  }
+
+  private markBusy(id: string, on: boolean): void {
+    this.busyIds.update((current) => {
+      const next = new Set(current);
+      if (on) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
   }
 
   idleCount(bots: BotDto[]): number {
@@ -267,8 +305,8 @@ export class BotsPage {
     if (!isGuid(group.key)) {
       return;
     }
-    this.busy = true;
-    this.busyGroup = group.key;
+    this.busy.set(true);
+    this.busyGroup.set(group.key);
     try {
       const result = await this.trading.setWorkspaceStrategyNotActive(group.key, isNotActive);
       await this.trading.refresh();
@@ -283,8 +321,8 @@ export class BotsPage {
       this.toast.show('Change blocked', apiMessage(error), 'error');
       await this.trading.refresh();
     } finally {
-      this.busy = false;
-      this.busyGroup = null;
+      this.busy.set(false);
+      this.busyGroup.set(null);
     }
   }
 
@@ -297,11 +335,7 @@ export class BotsPage {
       this.toast.show('Nothing to start', `Every bot in ${group.name} is already running or not active.`, 'info');
       return;
     }
-    if (this.ui.isLive() || this.ui.confirmStartAll()) {
-      this.confirmGroup.set({ key: group.key, name: group.name });
-      return;
-    }
-    void this.startGroup(group);
+    this.confirmGroup.set({ key: group.key, name: group.name });
   }
 
   cancelStartGroup(): void {
@@ -309,21 +343,16 @@ export class BotsPage {
   }
 
   groupStartTitle(): string {
-    return this.ui.isLive() ? 'LIVE TRADING WARNING' : `Start ${this.confirmGroup()?.name ?? 'group'}`;
+    return `Start ${this.confirmGroup()?.name ?? 'group'}`;
   }
 
   groupStartMessage(): string {
     const name = this.confirmGroup()?.name ?? 'this group';
-    if (!this.ui.isLive()) {
-      return `This starts every stopped bot in ${name}. Other groups stay as they are.`;
-    }
-    return `LIVE bots in ${name} only. Other groups stay as they are. Isolated still allows only one open LIVE position per coin.`;
+    return `Bots in ${name} only. Other groups stay as they are. Isolated still allows only one open position per coin.`;
   }
 
   groupStartWarning(): string {
-    return this.ui.isLive()
-      ? 'Real Binance USD-M Isolated orders can fire as soon as a strategy signals. Planned Risk is not a guaranteed maximum loss.'
-      : '';
+    return 'Real Binance USD-M Isolated orders can fire as soon as a strategy signals. Planned Risk is not a guaranteed maximum loss.';
   }
 
   confirmStartGroup(): void {
@@ -350,9 +379,9 @@ export class BotsPage {
 
   private async runGroup(group: StrategyBotGroup, action: 'start' | 'stop'): Promise<void> {
     const current = this.strategyGroups().find((row) => row.key === group.key) ?? group;
-    this.busy = true;
-    this.busyGroup = current.key;
-    this.groupAction = action;
+    this.busy.set(true);
+    this.busyGroup.set(current.key);
+    this.groupAction.set(action);
     try {
       const result = action === 'start' ? await this.startGroupBots(current) : await this.stopGroupBots(current);
       await this.trading.refresh();
@@ -364,9 +393,9 @@ export class BotsPage {
         'error',
       );
     } finally {
-      this.busy = false;
-      this.busyGroup = null;
-      this.groupAction = null;
+      this.busy.set(false);
+      this.busyGroup.set(null);
+      this.groupAction.set(null);
     }
   }
 
@@ -436,11 +465,11 @@ export class BotsPage {
     if (action === 'start') {
       const row = result as StartBotsResult;
       if (row.failed && row.started) {
-        this.toast.show('Partial start', `${row.started} ${name} bot(s) started, ${row.failed} skipped.${row.detail ? ' ' + row.detail : ''}`, this.ui.isLive() ? 'error' : 'info');
+        this.toast.show('Partial start', `${row.started} ${name} bot(s) started, ${row.failed} skipped.${row.detail ? ' ' + row.detail : ''}`, 'error');
       } else if (row.failed) {
         this.toast.show('Start blocked', row.detail || `Could not start ${name}.`, 'error');
       } else {
-        this.toast.show(`${name} started`, `${row.started} bot(s) in this group are running. Other groups were not changed.`, this.ui.isLive() ? 'error' : 'success');
+        this.toast.show(`${name} started`, `${row.started} bot(s) in this group are running. Other groups were not changed.`, 'error');
       }
       return;
     }
@@ -497,22 +526,17 @@ export class BotsPage {
   deleteWarning(): string {
     const rows = this.confirmDelete() ?? [];
     const running = rows.filter((bot) => bot.status === 'Running').length;
-    if (this.ui.isLive()) {
-      return running
-        ? `${running} running LIVE bot(s) will stop. Binance positions stay open.`
-        : 'LIVE positions on Binance stay open. This only removes the bot from this workspace.';
-    }
     return running
-      ? `${running} running live bot(s) will stop. Exchange positions stay open until Binance reports a fill.`
-      : 'This removes the bot record. Historical fills stay stored.';
+      ? `${running} running bot(s) will stop. Binance positions stay open.`
+      : 'Binance positions stay open. This only removes the bot from this workspace.';
   }
 
   async confirmDeleteBots(): Promise<void> {
     const rows = this.confirmDelete();
-    if (!rows?.length) {
+    if (!rows?.length || this.busy()) {
       return;
     }
-    this.busy = true;
+    this.busy.set(true);
     try {
       const result = await this.trading.deleteWorkspaceBots(rows);
       this.confirmDelete.set(null);
@@ -525,7 +549,7 @@ export class BotsPage {
     } catch (error) {
       this.toast.show('Delete blocked', error instanceof Error ? error.message : 'Could not delete these bots.', 'error');
     } finally {
-      this.busy = false;
+      this.busy.set(false);
     }
   }
 

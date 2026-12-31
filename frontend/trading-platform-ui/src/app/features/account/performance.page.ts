@@ -1,9 +1,9 @@
 import { Component, computed, effect, inject, untracked } from '@angular/core';
 import { TradingService } from '../../core/trading/trading.service';
 import {
+  deskDisplayName,
   holdLabel,
   money,
-  pct,
   pnlClass,
   rate,
   signedMoney,
@@ -31,37 +31,34 @@ export class PerformancePage {
   readonly signedMoney = signedMoney;
   readonly pnlClass = pnlClass;
   readonly rate = rate;
+  readonly deskDisplayName = deskDisplayName;
   readonly strategyQuery = new ListQuery();
   readonly coinQuery = new ListQuery();
   readonly snap = computed(() => {
     const row = this.trading.performance();
     return row && row.mode === this.ui.workspace() ? row : null;
   });
+  /** False until the results or the overview have answered once, so zeros are not shown as facts. */
+  readonly known = computed(() => this.snap() !== null || this.trading.overview() !== null);
   readonly closed = computed(() => this.trading.workspaceTrades().filter((t) => t.closedAt));
-  readonly isLive = computed(() => this.ui.isLive());
   readonly equity = computed(() => {
     const overview = this.trading.overview();
     const exchange = this.trading.exchange();
-    if (this.isLive()) {
-      const fromOverview = overview?.liveHasKeys ? overview.liveEquity : null;
-      if (fromOverview != null && fromOverview > 0) {
-        return fromOverview;
-      }
-      const usdt = (overview?.liveSpotUsdt ?? 0) + (overview?.liveFundingUsdt ?? 0) + (overview?.liveFuturesUsdt ?? 0);
-      if (usdt > 0) {
-        return usdt;
-      }
-      return exchange?.totalEquity ?? (exchange?.spotUsdt ?? 0) + (exchange?.fundingUsdt ?? 0) + (exchange?.futuresUsdt ?? 0);
+    const fromOverview = overview?.liveHasKeys ? overview.liveEquity : null;
+    if (fromOverview != null && fromOverview > 0) {
+      return fromOverview;
     }
-    return overview?.portfolioValue ?? 0;
+    const usdt = (overview?.liveSpotUsdt ?? 0) + (overview?.liveFundingUsdt ?? 0) + (overview?.liveFuturesUsdt ?? 0);
+    if (usdt > 0) {
+      return usdt;
+    }
+    return exchange?.totalEquity ?? (exchange?.spotUsdt ?? 0) + (exchange?.fundingUsdt ?? 0) + (exchange?.futuresUsdt ?? 0);
   });
   readonly unrealized = computed(() => {
     if (this.snap()) {
       return this.snap()!.unrealizedPnL;
     }
-    return this.isLive()
-      ? (this.trading.overview()?.liveUnrealizedPnL ?? 0)
-      : (this.trading.overview()?.unrealizedPnL ?? 0);
+    return this.trading.overview()?.liveUnrealizedPnL ?? 0;
   });
   readonly realized = computed(() =>
     this.snap() ? this.snap()!.realizedPnL : this.closed().reduce((sum, trade) => sum + trade.pnL, 0),
@@ -70,7 +67,7 @@ export class PerformancePage {
     if (this.snap()) {
       return this.snap()!.todaysPnL;
     }
-    return this.isLive() ? (this.trading.overview()?.liveTodaysPnL ?? 0) : (this.trading.overview()?.todaysPnL ?? 0);
+    return this.trading.overview()?.liveTodaysPnL ?? 0;
   });
   readonly netPnl = computed(() => this.realized() + this.unrealized());
   readonly wins = computed(() => this.snap()?.wins ?? this.closed().filter((t) => t.pnL > 0).length);
@@ -84,9 +81,6 @@ export class PerformancePage {
     return this.closed().filter((t) => new Date(t.closedAt ?? t.openedAt).getTime() >= start).length;
   });
   readonly openPositions = computed(() => this.snap()?.openPositions ?? this.trading.workspacePositions().length);
-  readonly openTrades = computed(() =>
-    this.snap()?.openTrades ?? this.trading.workspaceTrades().filter((t) => !t.closedAt).length,
-  );
   readonly fees = computed(() => {
     const snap = this.snap();
     if (snap) {
@@ -142,15 +136,10 @@ export class PerformancePage {
 
   equitySub(): string {
     const net = this.netPnl();
-    const ret = this.snap()?.returnPercent;
     if (this.closedCount() === 0 && !net) {
       return this.ui.workspace() + ' workspace';
     }
-    if (ret || ret === 0) {
-      return `${signedMoney(net)} · ${pct(ret)}`;
-    }
-    const equity = this.equity() || 1;
-    return `${signedMoney(net)} · ${pct((net / equity) * 100)}`;
+    return signedMoney(net);
   }
 
   winRate(): string {
@@ -224,7 +213,7 @@ export class PerformancePage {
     if (snap?.lossStreak) {
       return `Loss streak ${snap.lossStreak}`;
     }
-    return this.openTrades() ? `${this.openTrades()} still open` : 'No streak yet';
+    return 'No streak yet';
   }
 
   chartDays(): PerformanceDayDto[] | null {
@@ -288,47 +277,5 @@ export class PerformancePage {
   recentTrades(): TradeDto[] {
     const rows = this.snap()?.recentTrades;
     return rows?.length ? rows : this.trading.workspaceTrades();
-  }
-}
-
-@Component({
-  selector: 'app-portfolio-page',
-  imports: [AllocationChartComponent, PositionTableComponent, TradeTableComponent],
-  template: `
-    <section class="kpi-row cols-3">
-      <article class="card">
-        <div class="metric-label">{{ trading.workspace() }} equity</div>
-        <div class="metric-value">{{ money(equity()) }}</div>
-      </article>
-      <article class="card">
-        <div class="metric-label">Available</div>
-        <div class="metric-value">{{ money(available()) }}</div>
-      </article>
-      <article class="card">
-        <div class="metric-label">Unrealized</div>
-        <div class="metric-value" [class]="(unrealized() >= 0) ? 'pnl-pos' : 'pnl-neg'">{{ signedMoney(unrealized()) }}</div>
-      </article>
-    </section>
-    <app-allocation-chart [availableAbs]="available()" [usedAbs]="used()" [pnlAbs]="unrealized()" />
-    <app-position-table [positions]="trading.workspacePositions()" />
-    <app-trade-table [trades]="trading.workspaceTrades()" />
-  `,
-})
-export class PortfolioPage {
-  readonly trading = inject(TradingService);
-  readonly ui = inject(UiStateService);
-  readonly money = money;
-  readonly signedMoney = signedMoney;
-  readonly equity = computed(() =>
-    this.ui.isLive() ? (this.trading.overview()?.liveEquity ?? 0) : (this.trading.overview()?.portfolioValue ?? 0),
-  );
-  readonly available = computed(() =>
-    this.ui.isLive() ? (this.trading.overview()?.liveAvailable ?? 0) : (this.trading.overview()?.availableBalance ?? 0),
-  );
-  readonly unrealized = computed(() =>
-    this.ui.isLive() ? (this.trading.overview()?.liveUnrealizedPnL ?? 0) : (this.trading.overview()?.unrealizedPnL ?? 0),
-  );
-  used(): number {
-    return Math.max(0, this.equity() - this.available() - this.unrealized());
   }
 }

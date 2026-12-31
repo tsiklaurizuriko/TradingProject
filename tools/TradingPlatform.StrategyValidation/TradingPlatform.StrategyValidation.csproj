@@ -5,6 +5,7 @@
     <AssemblyName>TradingPlatform.StrategyValidation</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TradingPlatform.Binance\TradingPlatform.Binance.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.Backtesting\TradingPlatform.Backtesting.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.Application\TradingPlatform.Application.csproj" />
     <ProjectReference Include="..\..\src\TradingPlatform.Domain\TradingPlatform.Domain.csproj" />

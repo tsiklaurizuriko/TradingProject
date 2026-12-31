@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using TradingPlatform.Application.Abstractions.Exchange;
+using TradingPlatform.Bots;
 using TradingPlatform.Domain.News;
 using TradingPlatform.Infrastructure.Persistence;
 using TradingPlatform.News;
@@ -16,30 +17,29 @@ public sealed class NewsDeskController : ControllerBase
 {
     private readonly IHostEnvironment _environment;
     private readonly NewsOptions _news;
-    private readonly TradingDbContext _db;
+    private readonly NewsDatabase _store;
 
-    public NewsDeskController(IHostEnvironment environment, IOptions<NewsOptions> news, TradingDbContext db)
+    public NewsDeskController(IHostEnvironment environment, IOptions<NewsOptions> news, NewsDatabase store)
     {
         _environment = environment;
         _news = news.Value;
-        _db = db;
+        _store = store;
     }
 
     [HttpGet]
     public async Task<NewsTradingDeskDto> Get(CancellationToken cancellationToken)
     {
         var desk = NewsDesk.Read(_environment.ContentRootPath, _news.Enabled);
-        var store = new NewsDatabase(_db);
-        var session = await store.GetOrCreateSessionAsync(cancellationToken);
-        var latestEvent = await store.LatestEventAsync(cancellationToken);
-        var latest = await store.LatestSignalAsync(cancellationToken);
+        var session = await _store.GetOrCreateSessionAsync(cancellationToken);
+        var latestEvent = await _store.LatestEventAsync(cancellationToken);
+        var latest = await _store.LatestSignalAsync(cancellationToken);
         return new NewsTradingDeskDto(
             desk.Enabled,
             session.Running,
             session.Mode,
             desk.UniverseCount,
-            await store.ArticleCountAsync(cancellationToken),
-            await store.EventCountAsync(cancellationToken),
+            await _store.ArticleCountAsync(cancellationToken),
+            await _store.EventCountAsync(cancellationToken),
             latestEvent is null ? null : latestEvent.PrimaryAsset + " " + latestEvent.Direction + " impact " + latestEvent.Impact.ToString("0.00"),
             latest is null ? null : latest.Symbol + " " + latest.Direction,
             latest?.NewsScore,
@@ -53,15 +53,15 @@ public sealed class NewsDeskController : ControllerBase
             latest?.TakeProfitPrice,
             latest is null ? session.LastStatus : NewsStop.Explain(latest),
             session.LastStatus,
-            await store.RecentFeedAsync(30, _news.Strategy, DateTimeOffset.UtcNow, cancellationToken),
-            await store.RecentActivityAsync(40, cancellationToken),
-            HealthRows(_news, await store.ProviderHealthAsync(cancellationToken), DateTimeOffset.UtcNow));
+            await _store.RecentFeedAsync(30, _news.Strategy, DateTimeOffset.UtcNow, cancellationToken),
+            await _store.RecentActivityAsync(40, cancellationToken),
+            HealthRows(_news, await _store.ProviderHealthAsync(cancellationToken), DateTimeOffset.UtcNow));
     }
 
     [HttpGet("orders")]
     public async Task<IReadOnlyList<NewsOrderRow>> Orders([FromServices] ILiveAccountCache account, CancellationToken cancellationToken)
     {
-        var rows = await new NewsDatabase(_db).OrdersAsync(200, cancellationToken);
+        var rows = await _store.OrdersAsync(200, cancellationToken);
         var positions = account.Current.OpenPositions;
         return rows.Select(row =>
         {
@@ -77,34 +77,32 @@ public sealed class NewsDeskController : ControllerBase
 
     [HttpGet("stats")]
     public Task<NewsStatsRow> Stats([FromQuery] int days = 7, CancellationToken cancellationToken = default) =>
-        new NewsDatabase(_db).StatsAsync(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days, 1, 90)), cancellationToken);
+        _store.StatsAsync(DateTimeOffset.UtcNow.AddDays(-Math.Clamp(days, 1, 90)), cancellationToken);
 
     [HttpGet("activity")]
     public Task<IReadOnlyList<NewsActivityRow>> Activity([FromQuery] int take = 200, CancellationToken cancellationToken = default) =>
-        new NewsDatabase(_db).RecentActivityAsync(Math.Clamp(take, 1, 500), cancellationToken);
+        _store.RecentActivityAsync(Math.Clamp(take, 1, 500), cancellationToken);
 
     [HttpPost("start")]
     public async Task<IActionResult> Start(CancellationToken cancellationToken)
     {
-        var store = new NewsDatabase(_db);
-        var session = await store.GetOrCreateSessionAsync(cancellationToken);
+        var session = await _store.GetOrCreateSessionAsync(cancellationToken);
         session.Running = true;
         session.Mode = "Live";
         session.StartedAt = DateTimeOffset.UtcNow;
         session.StoppedAt = null;
-        session.UniverseCount = NewsAssetCatalog.LoadUniverse(RepoRoot(_environment.ContentRootPath)).Identities.Count;
-        await store.SaveAsync(cancellationToken);
+        session.UniverseCount = NewsAssetCatalog.LoadUniverse(RepoRoot.Find(_environment.ContentRootPath)).Identities.Count;
+        await _store.SaveAsync(cancellationToken);
         return Ok(new { running = true, mode = "Live", liveTrading = true });
     }
 
     [HttpPost("stop")]
     public async Task<IActionResult> Stop(CancellationToken cancellationToken)
     {
-        var store = new NewsDatabase(_db);
-        var session = await store.GetOrCreateSessionAsync(cancellationToken);
+        var session = await _store.GetOrCreateSessionAsync(cancellationToken);
         session.Running = false;
         session.StoppedAt = DateTimeOffset.UtcNow;
-        await store.SaveAsync(cancellationToken);
+        await _store.SaveAsync(cancellationToken);
         return Ok(new { running = false });
     }
 
@@ -162,22 +160,6 @@ public sealed class NewsDeskController : ControllerBase
         "fred" => "FRED",
         _ => name
     };
-
-    internal static string RepoRoot(string start)
-    {
-        var dir = new DirectoryInfo(start);
-        while (dir is not null)
-        {
-            if (System.IO.File.Exists(Path.Combine(dir.FullName, "src", "TradingPlatform.Api", "data", "futures-universe.json")))
-            {
-                return dir.FullName;
-            }
-
-            dir = dir.Parent;
-        }
-
-        return start;
-    }
 }
 
 public sealed record NewsTradingDeskDto(

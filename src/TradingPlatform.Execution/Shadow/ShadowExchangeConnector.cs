@@ -108,7 +108,7 @@ public sealed class ShadowExchangeConnector : IExchangeConnector
     public async Task<SymbolFilters> GetSymbolInformationAsync(string symbol, CancellationToken cancellationToken = default)
     {
         var name = symbol.ToUpperInvariant();
-        var ranked = (await _market.GetPaperUniverseAsync(cancellationToken))
+        var ranked = (await _market.GetUsdtUniverseAsync(cancellationToken))
             .FirstOrDefault(row => string.Equals(row.Symbol, name, StringComparison.OrdinalIgnoreCase))
             ?? throw new DomainException(ErrorCodes.InvalidSymbol, $"{name} is not a Binance USD-M USDT perpetual.");
         return new SymbolFilters(

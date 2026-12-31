@@ -39,7 +39,7 @@ import {
       </div>
       @if (!ui.isCollapsed('bots')) {
         @if (bots().length === 0) {
-          <app-empty-state title="No bots in this workspace" message="Start one coin from Bots." actionLabel="Start a Bot" actionLink="/bots" />
+          <app-empty-state title="No bots in this workspace" actionLabel="Start a Bot" actionLink="/bots" />
         } @else {
           <div class="table-scroll">
             <table class="data-table">
@@ -140,8 +140,7 @@ export class BotTableComponent {
         @if (positions().length === 0) {
           <div class="empty-state">
             <div class="empty-diamond" aria-hidden="true"></div>
-            <strong>No active positions</strong>
-            <p>Open Binance or bot positions for this workspace appear here.</p>
+            <strong>{{ trading.overview() ? 'No active positions' : trading.restOk() === false ? 'Positions could not be loaded' : 'Loading positions…' }}</strong>
             <a class="btn sm" routerLink="/trading">View Market</a>
           </div>
         } @else {
@@ -185,12 +184,11 @@ export class BotTableComponent {
                       <td class="num" [class]="pnlClass(change(row))">{{ pct(change(row)) }}</td>
                       <td>
                         <button
-                          class="btn sm"
+                          class="btn sm danger"
                           type="button"
-                          [class.danger]="ui.isLive()"
-                          [disabled]="busyId() === row.id"
+                          [disabled]="busyIds().has(row.id)"
                           (click)="requestClose(row)"
-                        >{{ busyId() === row.id ? 'Closing…' : 'Close' }}</button>
+                        >{{ busyIds().has(row.id) ? 'Closing…' : 'Close' }}</button>
                       </td>
                     </tr>
                   }
@@ -204,10 +202,10 @@ export class BotTableComponent {
     <app-confirm-modal
       [open]="!!pending()"
       [title]="'Close live position'"
-      [message]="pending() ? 'Flatten ' + pending()!.symbol + ' and store the exit as a bot close.' : ''"
-      [warning]="ui.isLive() ? 'This sends a real reduce-only market order on Binance.' : ''"
-      [confirmLabel]="ui.isLive() ? 'Close on Binance' : 'Close position'"
-      [danger]="ui.isLive()"
+      [message]="pending() ? 'Close the whole ' + pending()!.symbol + ' position on Binance at market price.' : ''"
+      [warning]="'This sends a real reduce-only market order on Binance.'"
+      [confirmLabel]="'Close on Binance'"
+      [danger]="true"
       (cancel)="pending.set(null)"
       (confirm)="confirmClose()"
     />
@@ -222,10 +220,10 @@ export class PositionTableComponent {
   readonly signedMoney = signedMoney;
   readonly money = money;
   readonly ui = inject(UiStateService);
-  private readonly trading = inject(TradingService);
+  readonly trading = inject(TradingService);
   private readonly toast = inject(ToastService);
   readonly pending = signal<PositionDto | null>(null);
-  readonly busyId = signal<string | null>(null);
+  readonly busyIds = signal<ReadonlySet<string>>(new Set());
   readonly list = new ListQuery();
   readonly visible = computed(() =>
     this.list.apply(
@@ -276,20 +274,20 @@ export class PositionTableComponent {
       return;
     }
     this.pending.set(null);
-    this.busyId.set(row.id);
+    this.busyIds.update((ids) => new Set(ids).add(row.id));
     try {
       await this.trading.closePosition(row.id);
       await this.trading.refresh();
       await this.trading.refreshPerformance();
       this.toast.show(
         'Close submitted. The position stays open until Binance reports the fill.',
-        `${row.symbol} was flattened and stored as a bot exit.`,
-        this.ui.isLive() ? 'error' : 'success',
+        `${row.symbol}: the close was sent to Binance as a reduce-only market order.`,
+        'error',
       );
     } catch (error) {
       this.toast.show('Close blocked', error instanceof Error ? error.message : 'Could not close this position.', 'error');
     } finally {
-      this.busyId.set(null);
+      this.busyIds.update((ids) => new Set([...ids].filter((id) => id !== row.id)));
     }
   }
 }
@@ -310,7 +308,7 @@ export class PositionTableComponent {
       }
       @if (embedded() || !ui.isCollapsed('trades')) {
         @if (trades().length === 0) {
-          <app-empty-state title="No closed positions" message="Closed Isolated round-trips for this workspace appear here." />
+          <app-empty-state title="No closed positions" />
         } @else {
           <div class="table-scroll">
             <table class="data-table">
@@ -336,7 +334,7 @@ export class PositionTableComponent {
                     <td class="num">{{ qty(row.quantity) }}</td>
                     <td class="num">{{ price(row.entryPrice) }}</td>
                     <td class="num">{{ price(row.exitPrice) }}</td>
-                    <td class="num" [class]="pnlClass(row.exitPrice == null ? null : row.pnL)">{{ row.exitPrice == null ? '—' : signedMoney(row.pnL) }}</td>
+                    <td class="num" [class]="pnlClass(row.closedAt ? row.pnL : null)">{{ row.closedAt ? signedMoney(row.pnL) : '—' }}</td>
                     @if (row.closedAt && row.netPnL != null) {
                       <td class="num" [class]="pnlClass(row.netPnL)">{{ signedMoney(row.netPnL) }}</td>
                     } @else {

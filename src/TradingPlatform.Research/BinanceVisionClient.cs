@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO.Compression;
 using System.Net;
+using TradingPlatform.Binance;
 
 namespace TradingPlatform.Research;
 
@@ -210,7 +211,7 @@ public sealed class BinanceVisionClient
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                using var response = await _http.GetAsync(relativeUrl, cancellationToken);
+                using var response = await BinanceHttpTransport.PublicGetAsync(_http, relativeUrl, cancellationToken);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
                     return false;

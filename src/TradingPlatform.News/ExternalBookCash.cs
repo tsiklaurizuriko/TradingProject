@@ -14,6 +14,32 @@ public static class ExternalBookCash
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
+    /// <summary>Closed desk trades with a known result. The same closes <see cref="Load"/> turns into cash.</summary>
+    public static IReadOnlyList<PerformanceTradeRow> DeskCloses(string root, IReadOnlyList<NewsTradeExecution> news)
+    {
+        var rows = new List<PerformanceTradeRow>();
+        rows.AddRange(PumpCloses(root));
+        rows.AddRange(FundingCloses(root));
+        foreach (var trade in news)
+        {
+            if (trade.ClosedAtUtc is { } closed && trade.RealizedPnL is { } pnl)
+            {
+                var opened = trade.OrderFilledAtUtc ?? closed;
+                rows.Add(DeskClose(
+                    ExternalBookOverview.NewsName,
+                    trade.Symbol,
+                    trade.Side,
+                    opened,
+                    closed,
+                    pnl,
+                    trade.Quantity,
+                    trade.EntryPrice));
+            }
+        }
+
+        return rows;
+    }
+
     public static IReadOnlyList<DatedCash> Load(string root, IReadOnlyList<NewsTradeExecution> news)
     {
         var rows = new List<DatedCash>();
@@ -143,8 +169,108 @@ public static class ExternalBookCash
         public List<PumpStateTicket> Tickets { get; set; } = [];
     }
 
+    private static IEnumerable<PerformanceTradeRow> PumpCloses(string root)
+    {
+        var path = Path.Combine(root, "artifacts", "data", "pump-shorts", "state.json");
+        if (!File.Exists(path))
+        {
+            yield break;
+        }
+
+        PumpStateFile? book;
+        try
+        {
+            book = JsonSerializer.Deserialize<PumpStateFile>(File.ReadAllText(path), Json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        foreach (var ticket in book?.Tickets ?? [])
+        {
+            if (ticket.Closed && ticket.ClosedAt is { } closed && ticket.RealizedPnl is { } pnl)
+            {
+                yield return DeskClose(
+                    ExternalBookOverview.PumpName,
+                    ticket.Symbol,
+                    "Short",
+                    ticket.EnteredAt ?? closed,
+                    closed,
+                    pnl,
+                    ticket.Quantity,
+                    ticket.Entry);
+            }
+        }
+    }
+
+    private static IEnumerable<PerformanceTradeRow> FundingCloses(string root)
+    {
+        var path = Path.Combine(root, "artifacts", "data", "funding-take", "state.json");
+        if (!File.Exists(path))
+        {
+            yield break;
+        }
+
+        FundingStateFile? book;
+        try
+        {
+            book = JsonSerializer.Deserialize<FundingStateFile>(File.ReadAllText(path), Json);
+        }
+        catch (JsonException)
+        {
+            yield break;
+        }
+
+        foreach (var ticket in book?.Tickets ?? [])
+        {
+            if (ticket.Closed && ticket.ClosedAt is { } closed && ticket.RealizedPnl is { } pnl)
+            {
+                var opened = ticket.EnteredAt ?? ticket.OppositeOpenedAt ?? ticket.FundingAt ?? closed;
+                yield return DeskClose(
+                    ExternalBookOverview.FundingName,
+                    ticket.Symbol,
+                    ticket.Side,
+                    opened,
+                    closed,
+                    pnl,
+                    ticket.Quantity,
+                    ticket.Entry);
+            }
+        }
+    }
+
+    private static PerformanceTradeRow DeskClose(
+        string book,
+        string symbol,
+        string side,
+        DateTimeOffset opened,
+        DateTimeOffset closed,
+        decimal pnl,
+        decimal quantity,
+        decimal entry) =>
+        new(
+            Guid.NewGuid(),
+            Guid.Empty,
+            symbol,
+            quantity,
+            entry,
+            null,
+            pnl,
+            0m,
+            0m,
+            opened,
+            closed,
+            book,
+            "Live",
+            string.IsNullOrWhiteSpace(side) ? "Long" : side);
+
     private sealed class PumpStateTicket
     {
+        public string Symbol { get; set; } = string.Empty;
+        public decimal Entry { get; set; }
+        public decimal Quantity { get; set; }
+        public DateTimeOffset? EnteredAt { get; set; }
         public bool Closed { get; set; }
         public DateTimeOffset? ClosedAt { get; set; }
         public decimal? RealizedPnl { get; set; }
@@ -157,6 +283,13 @@ public static class ExternalBookCash
 
     private sealed class FundingStateTicket
     {
+        public string Symbol { get; set; } = string.Empty;
+        public string Side { get; set; } = "Long";
+        public decimal Entry { get; set; }
+        public decimal Quantity { get; set; }
+        public DateTimeOffset? FundingAt { get; set; }
+        public DateTimeOffset? EnteredAt { get; set; }
+        public DateTimeOffset? OppositeOpenedAt { get; set; }
         public bool Closed { get; set; }
         public DateTimeOffset? ClosedAt { get; set; }
         public decimal? RealizedPnl { get; set; }

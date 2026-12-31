@@ -157,6 +157,41 @@ public sealed class ProtectionFailureTests
         report.Remaining.Should().ContainSingle(row => row.StartsWith("ETHUSDT"));
     }
 
+    [Fact]
+    public async Task Closing_a_hand_position_is_not_booked_on_the_bot_that_trades_the_coin()
+    {
+        await using var harness = await Harness.CreateAsync(stopLossPercent: 2m);
+        harness.Db.Positions.RemoveRange(harness.Db.Positions);
+        await harness.Db.SaveChangesAsync();
+        harness.Connector.ExchangePositions.Add(new ExchangePosition("BTCUSDT", PositionSide.Long, 0.03m, 50_000m, Mark));
+        var shown = new Guid(System.Security.Cryptography.SHA256.HashData("pos:Futures:BTCUSDT:Long"u8.ToArray()).AsSpan(0, 16));
+
+        await harness.Engine(harness.Options()).ClosePositionAsync(shown);
+
+        var sent = harness.Connector.Placed.Should().ContainSingle().Subject;
+        sent.ReduceOnly.Should().BeTrue();
+        sent.Side.Should().Be(OrderSide.Sell);
+        sent.Quantity.Should().Be(0.03m, "the size comes from Binance now, not from the older snapshot");
+        (await harness.Db.Positions.CountAsync()).Should().Be(0);
+        (await harness.Db.Trades.CountAsync()).Should().Be(0);
+        harness.Live.Current.OpenPositions.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Flatten_all_does_not_report_flat_when_no_account_was_checked()
+    {
+        await using var harness = await Harness.CreateAsync(stopLossPercent: 2m);
+        harness.Db.Positions.RemoveRange(harness.Db.Positions);
+        harness.Db.Orders.RemoveRange(harness.Db.Orders);
+        harness.Db.Bots.Remove(harness.Bot);
+        await harness.Db.SaveChangesAsync();
+
+        var report = await harness.Engine(harness.Options()).FlattenAllAsync("test");
+
+        report.Flat.Should().BeFalse();
+        report.Failures.Should().ContainSingle();
+    }
+
     [Theory]
     [InlineData(0.2, "USDT", 0.8)]
     [InlineData(0.0, "BNB", 1.0)]
@@ -588,6 +623,19 @@ public sealed class ProtectionFailureTests
                 TakeProfitPrice = 52_000m,
                 OpenedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
             });
+            db.Orders.Add(new Order
+            {
+                BotId = bot.Id,
+                Symbol = "BTCUSDT",
+                Side = OrderSide.Buy,
+                Type = OrderType.Market,
+                Status = OrderStatus.Filled,
+                Quantity = 0.01m,
+                FilledQuantity = 0.01m,
+                ClientOrderId = ExternalBook.BotOrderPrefix(bot.Id) + "1",
+                Mode = TradingMode.Live,
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+            });
             await db.SaveChangesAsync();
 
             var live = new LiveAccountCache();
@@ -860,7 +908,7 @@ public sealed class ProtectionFailureTests
         public Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyDictionary<string, decimal>>(new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase) { ["BTCUSDT"] = _last });
 
-        public Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetPaperUniverseAsync(CancellationToken cancellationToken = default) =>
+        public Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<RankedUsdtSpotSymbol>>([]);
 
         public Task<IReadOnlyList<DiscoveredFuturesContract>> DiscoverUsdtPerpetualsAsync(CancellationToken cancellationToken = default) =>

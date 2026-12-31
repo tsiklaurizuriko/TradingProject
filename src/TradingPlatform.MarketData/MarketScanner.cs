@@ -49,7 +49,7 @@ public sealed class MarketScanner : IMarketScanner
             IReadOnlyList<RankedUsdtSpotSymbol> stats;
             try
             {
-                stats = await _market.GetPaperUniverseAsync(cancellationToken);
+                stats = await _market.GetUsdtUniverseAsync(cancellationToken);
             }
             catch (Exception ex)
             {

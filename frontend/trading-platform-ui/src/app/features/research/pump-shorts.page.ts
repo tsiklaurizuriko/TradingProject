@@ -1,9 +1,12 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { TradingService } from '../../core/trading/trading.service';
 import {
   UnexplainedPumpCheck,
   UnexplainedPumpDesk,
   UnexplainedPumpPosition,
+  knownSum,
+  knownSumNote,
+  knownSumUsdt,
   pnlClass,
   pumpClosedPositions,
   pumpOpenPositions,
@@ -11,37 +14,44 @@ import {
   pumpWaitingChecks,
   signedMoney,
 } from '../../core/trading/trading.models';
+import { deskBase, deskOrderLabel, deskPrice, deskWhen } from '../../shared/desk/desk-format';
+import { startDeskPoll } from '../../shared/desk/desk-poll';
 
 type PumpTab = 'open' | 'waiting' | 'history' | 'checks';
 
 @Component({
   selector: 'app-pump-shorts-page',
   template: `
-    <header class="page-header">
-      <div>
-        <h1>Pump shorts</h1>
-        <p>A coin up more than 150% in 24 hours, with no public reason, is shorted once price is 30% to 60% under the high.</p>
-      </div>
-      <div class="header-actions">
-        <span class="badge" [class.badge-running]="enabled()" [class.badge-stopped]="!enabled()">{{ enabled() ? 'Scanning' : 'Off' }}</span>
-        @if (desk()?.lastScanUtc) { <span class="tiny">Last scan {{ when(desk()!.lastScanUtc!) }}</span> }
-      </div>
-    </header>
+    @if (!embedded()) {
+      <header class="page-header">
+        <div>
+          <h1>Pump Short Bot</h1>
+        </div>
+        <div class="header-actions">
+          <span class="badge" [class.badge-running]="enabled()" [class.badge-stopped]="!enabled()">{{ desk() ? (enabled() ? 'Scanning' : 'Stopped') : error() ? 'Unknown' : 'Loading…' }}</span>
+          @if (desk()?.lastScanUtc) { <span class="tiny">Last scan {{ when(desk()!.lastScanUtc!) }}</span> }
+          <button type="button" class="btn" [class.danger]="enabled()" [disabled]="busy() || !desk()" (click)="toggle()">
+            {{ enabled() ? 'Stop' : 'Start' }}
+          </button>
+        </div>
+      </header>
+    }
 
     @if (error()) {
       <section class="panel">{{ error() }}</section>
-    } @else if (!desk()) {
-      <section class="panel">Loading pump shorts…</section>
+    }
+    @if (!desk()) {
+      @if (!error()) { <section class="panel">Loading pump shorts…</section> }
     } @else {
       <section class="kpis">
         <article class="card kpi">
           <span>Open shorts</span>
           <strong>{{ open().length }}</strong>
-          <small [class]="pnlClass(openPnl())">{{ usdt(openPnl()) }} unrealized</small>
+          <small [class]="pnlClass(openPnl().value)" [title]="knownSumNote(openPnl())">{{ knownSumUsdt(openPnl()) }} unrealized</small>
         </article>
         <article class="card kpi">
           <span>Realized PnL</span>
-          <strong [class]="pnlClass(closedPnl())">{{ usdt(closedPnl()) }}</strong>
+          <strong [class]="pnlClass(closedPnl().value)" [title]="knownSumNote(closedPnl())">{{ knownSumUsdt(closedPnl()) }}</strong>
           <small>{{ settled().length }} closed with a known result</small>
         </article>
         <article class="card kpi">
@@ -52,7 +62,7 @@ type PumpTab = 'open' | 'waiting' | 'history' | 'checks';
         <article class="card kpi">
           <span>Waiting</span>
           <strong>{{ waiting().length }}</strong>
-          <small>pumped coins watched for an entry</small>
+          <small>waiting</small>
         </article>
       </section>
 
@@ -168,11 +178,17 @@ type PumpTab = 'open' | 'waiting' | 'history' | 'checks';
   `,
 })
 export class PumpShortsPage {
+  readonly embedded = input(false);
   private readonly trading = inject(TradingService);
   readonly desk = signal<UnexplainedPumpDesk | null>(null);
   readonly error = signal<string | null>(null);
+  readonly busy = signal(false);
   readonly tab = signal<PumpTab>('open');
   readonly pnlClass = pnlClass;
+  readonly knownSumNote = knownSumNote;
+  readonly knownSumUsdt = knownSumUsdt;
+  private loadSeq = 0;
+  private appliedSeq = 0;
   readonly timeLeft = pumpTimeLeft;
 
   readonly enabled = computed(() => this.desk()?.enabled === true);
@@ -183,13 +199,11 @@ export class PumpShortsPage {
   readonly waiting = computed(() => pumpWaitingChecks(this.positions(), this.desk()?.decisions ?? [], this.desk()?.lastScanUtc));
   readonly settled = computed(() => this.history().filter(row => row.pnlKnown && row.pnl != null));
   readonly wins = computed(() => this.settled().filter(row => (row.pnl ?? 0) > 0).length);
-  readonly openPnl = computed(() => this.open().reduce((sum, row) => sum + (row.pnlKnown ? row.pnl ?? 0 : 0), 0));
-  readonly closedPnl = computed(() => this.settled().reduce((sum, row) => sum + (row.pnl ?? 0), 0));
+  readonly openPnl = computed(() => knownSum(this.open().map(row => (row.pnlKnown ? row.pnl : null))));
+  readonly closedPnl = computed(() => knownSum(this.history().map(row => (row.pnlKnown ? row.pnl : null))));
 
   constructor() {
-    void this.load();
-    const timer = setInterval(() => void this.load(), 15000);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    startDeskPoll(inject(DestroyRef), () => this.load(), this.trading.desksChanged);
   }
 
   winRate(): string {
@@ -202,10 +216,6 @@ export class PumpShortsPage {
       return row.open ? '—' : 'Pending';
     }
     return signedMoney(row.pnl);
-  }
-
-  usdt(value: number): string {
-    return `${signedMoney(value)} USDT`;
   }
 
   underHigh(value: number | null | undefined, high: number | null | undefined): string {
@@ -224,41 +234,56 @@ export class PumpShortsPage {
   }
 
   orderLabel(state: string): string {
-    switch (state) {
-      case 'Filled': return 'Order filled';
-      case 'Sent': return 'Order sent';
-      case 'Closed': return 'Position closed';
-      case 'Rejected': return 'Risk rejected';
-      default: return 'No order';
-    }
+    return deskOrderLabel(state);
   }
 
   price(value: number | null | undefined): string {
-    if (value == null || Number.isNaN(value) || value === 0) {
-      return '—';
-    }
-    const digits = value >= 100 ? 2 : value >= 1 ? 4 : 6;
-    return value.toLocaleString(undefined, { maximumFractionDigits: digits });
+    return deskPrice(value);
   }
 
   base(coin: string): string {
-    return coin.replace(/(USDT|USDC)$/i, '') || coin;
+    return deskBase(coin);
   }
 
   when(value: string): string {
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return value;
+    return deskWhen(value);
+  }
+
+  async toggle(): Promise<void> {
+    if (this.busy() || !this.desk()) {
+      return;
     }
-    return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    this.busy.set(true);
+    this.error.set(null);
+    try {
+      if (this.enabled()) {
+        await this.trading.stopPumpShorts();
+      } else {
+        await this.trading.startPumpShorts();
+      }
+      await this.load();
+    } catch {
+      this.error.set('Pump Short Bot could not be changed.');
+    } finally {
+      this.busy.set(false);
+    }
   }
 
   private async load(): Promise<void> {
+    const seq = ++this.loadSeq;
     try {
-      this.desk.set(await this.trading.pumpShorts());
+      const desk = await this.trading.pumpShorts();
+      if (seq < this.appliedSeq) {
+        return;
+      }
+      this.appliedSeq = seq;
+      this.desk.set(desk);
       this.error.set(null);
     } catch {
-      this.error.set('Pump shorts could not be loaded. The API may be stopped.');
+      if (seq < this.appliedSeq) {
+        return;
+      }
+      this.error.set('Pump Short Bot could not be loaded. The API may be stopped.');
     }
   }
 }

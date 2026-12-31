@@ -17,7 +17,9 @@ export class StatusBadgeComponent {
   template: `
     <div class="empty-state">
       <strong>{{ title }}</strong>
-      <p>{{ message }}</p>
+      @if (message) {
+        <p>{{ message }}</p>
+      }
       @if (actionLabel && actionLink) {
         <a class="btn sm" [routerLink]="actionLink">{{ actionLabel }}</a>
       }

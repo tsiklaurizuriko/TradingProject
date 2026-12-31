@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using TradingPlatform.Application.Abstractions;
 using TradingPlatform.Application.Abstractions.Exchange;
+using TradingPlatform.Application.Trading;
 using TradingPlatform.Domain.Bots;
 using TradingPlatform.Domain.Market;
 using TradingPlatform.Domain.Exchanges;
@@ -469,12 +470,12 @@ public sealed class ReconciliationSafetyTests
 
         state.Succeeded.Should().BeFalse();
         state.BlockReason.Should().Contain("incomplete");
-        (await db.Orders.CountAsync()).Should().Be(0);
+        (await db.Orders.CountAsync()).Should().Be(1);
         (await db.Positions.SingleAsync()).Quantity.Should().Be(0.01m);
     }
 
     [Fact]
-    public async Task Exchange_position_for_a_running_bot_is_recorded_without_a_fill()
+    public async Task Exchange_position_without_a_bot_entry_is_not_given_to_a_running_bot()
     {
         await using var db = await SeedLivePositionAsync(includePosition: false);
         var bot = await db.Bots.Include(row => row.StrategyVersion).SingleAsync();
@@ -501,11 +502,58 @@ public sealed class ReconciliationSafetyTests
         state.Succeeded.Should().BeTrue();
         (await db.Executions.CountAsync()).Should().Be(0);
         (await db.Orders.CountAsync()).Should().Be(0);
-        var position = await db.Positions.SingleAsync();
-        position.Quantity.Should().Be(0.02m);
-        position.AverageEntryPrice.Should().Be(50_000m);
-        position.RealizedPnL.Should().Be(0m);
-        position.ClosedAt.Should().BeNull();
+        (await db.Positions.CountAsync()).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Exchange_position_after_a_closed_bot_trip_is_not_given_back_to_that_bot()
+    {
+        await using var db = await SeedLivePositionAsync(includePosition: false);
+        var bot = await db.Bots.SingleAsync();
+        var opened = DateTimeOffset.UtcNow.AddHours(-3);
+        var closed = DateTimeOffset.UtcNow.AddHours(-2);
+        db.Orders.Add(new Order
+        {
+            BotId = bot.Id,
+            Symbol = "BTCUSDT",
+            Side = OrderSide.Buy,
+            Type = OrderType.Market,
+            Status = OrderStatus.Filled,
+            Quantity = 0.01m,
+            FilledQuantity = 0.01m,
+            ClientOrderId = ExternalBook.BotOrderPrefix(bot.Id) + "1",
+            Mode = TradingMode.Live,
+            CreatedAt = opened,
+            SubmittedAt = opened,
+            ExchangeTimestamp = opened
+        });
+        db.Positions.Add(new Position
+        {
+            Bot = bot,
+            BotId = bot.Id,
+            Symbol = "BTCUSDT",
+            Side = PositionSide.Long,
+            Quantity = 0m,
+            AverageEntryPrice = 50_000m,
+            OpenedAt = opened,
+            ClosedAt = closed
+        });
+        await db.SaveChangesAsync();
+
+        var claims = await new TradingStore(db).GetStrategyEntryClaimsAsync(["BTCUSDT"]);
+        claims.Should().BeEmpty();
+
+        var live = new LiveAccountCache();
+        live.Set(FreshBook(
+            [new LiveOpenPosition("BTCUSDT", "Long", 0.02m, 50_000m, 50_100m, 2m, "Futures")],
+            []));
+        var state = new ReconciliationState();
+        await Reconciler(db, live, state).ReconcileAsync();
+
+        state.BlockReason.Should().BeNull();
+        state.Succeeded.Should().BeTrue();
+        (await db.Positions.CountAsync(row => row.Quantity > 0m)).Should().Be(0);
+        (await db.Orders.CountAsync()).Should().Be(1);
     }
 
     [Fact]
@@ -566,8 +614,8 @@ public sealed class ReconciliationSafetyTests
         var state = new ReconciliationState();
         await Reconciler(db, live, state).ReconcileAsync();
 
-        state.BlockReason.Should().Contain("position ETHUSDT");
         state.BlockReason.Should().Contain("order ETHUSDT");
+        state.BlockReason.Should().NotContain("position ETHUSDT");
         (await db.Orders.CountAsync()).Should().Be(0);
         (await db.Positions.CountAsync()).Should().Be(0);
     }
@@ -602,7 +650,7 @@ public sealed class ReconciliationSafetyTests
         await Reconciler(db, live, state).ReconcileAsync();
 
         state.Succeeded.Should().BeTrue();
-        (await db.Orders.CountAsync()).Should().Be(0);
+        (await db.Orders.CountAsync()).Should().Be(1);
         (await db.Executions.CountAsync()).Should().Be(0);
         var position = await db.Positions.SingleAsync();
         position.Quantity.Should().Be(0m);
@@ -636,7 +684,7 @@ public sealed class ReconciliationSafetyTests
         position.ClosedAt.Should().NotBeNull();
         (await db.Trades.SingleAsync()).ClosedAt.Should().NotBeNull();
         (await db.Executions.CountAsync()).Should().Be(0);
-        (await db.Orders.CountAsync()).Should().Be(0);
+        (await db.Orders.CountAsync()).Should().Be(1);
     }
 
     [Fact]
@@ -784,6 +832,19 @@ public sealed class ReconciliationSafetyTests
             db.Positions.Add(position);
             if (includeBot)
             {
+                db.Orders.Add(new Order
+                {
+                    BotId = bot.Id,
+                    Symbol = "BTCUSDT",
+                    Side = OrderSide.Buy,
+                    Type = OrderType.Market,
+                    Status = OrderStatus.Filled,
+                    Quantity = 0.01m,
+                    FilledQuantity = 0.01m,
+                    ClientOrderId = ExternalBook.BotOrderPrefix(bot.Id) + "1",
+                    Mode = TradingMode.Live,
+                    CreatedAt = position.OpenedAt
+                });
                 db.Trades.Add(new TradingPlatform.Domain.Trades.Trade
                 {
                     Bot = bot,

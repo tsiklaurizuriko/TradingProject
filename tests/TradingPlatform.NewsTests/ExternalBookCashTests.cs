@@ -48,6 +48,34 @@ public sealed class ExternalBookCashTests
     }
 
     [Fact]
+    public void Desk_closes_carry_the_coin_and_the_same_result_as_the_cash()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "pump-close-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "artifacts", "data", "pump-shorts"));
+        File.WriteAllText(
+            Path.Combine(root, "artifacts", "data", "pump-shorts", "state.json"),
+            """
+            {"Tickets":[{"Symbol":"RIVERUSDT","EnteredAt":"2026-12-01T10:00:00+00:00","Closed":true,"ClosedAt":"2026-12-01T11:04:42+00:00","RealizedPnl":-13.29},{"Symbol":"OPENUSDT","EnteredAt":"2026-12-01T10:00:00+00:00","Closed":false,"RealizedPnl":9}]}
+            """);
+
+        try
+        {
+            var closes = ExternalBookCash.DeskCloses(root, []);
+            var cash = ExternalBookCash.Load(root, []);
+            closes.Should().ContainSingle();
+            closes[0].Symbol.Should().Be("RIVERUSDT");
+            closes[0].StrategyName.Should().Be(ExternalBookOverview.PumpName);
+            closes[0].PnL.Should().Be(-13.29m);
+            closes[0].NetPnL.Should().BeNull();
+            cash.Should().ContainSingle().Which.Amount.Should().Be(closes[0].PnL);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void News_without_a_recorded_pnl_is_skipped_and_state_json_is_read()
     {
         var root = Path.Combine(Path.GetTempPath(), "pump-cash-" + Guid.NewGuid().ToString("N"));

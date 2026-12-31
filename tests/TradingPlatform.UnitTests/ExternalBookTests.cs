@@ -127,13 +127,41 @@ public sealed class ExternalBookTests
     }
 
     [Fact]
-    public void A_manual_fill_does_not_make_a_bot_stand_down()
+    public void A_manual_fill_makes_a_bot_stand_down()
     {
         var held = ExternalBook.HeldSymbols(
             ["AGTUSDT"],
             [new ExternalBook.OutsideMark("AGTUSDT", Opened, false, "ios_usdt_x", "SELL", Manual: true)]);
 
-        held.Should().BeEmpty();
+        held.Should().Contain("AGTUSDT");
+        ExternalBook.BookLabel("AGTUSDT", [new ExternalBook.OutsideMark("AGTUSDT", Opened, false, "ios_usdt_x", "SELL", Manual: true)])
+            .Should().Be(ExternalBook.ManualBook);
+        ExternalBook.BotKeepsOpen(null, "AGTUSDT", []).Should().BeFalse();
+        ExternalBook.BotKeepsOpen(Opened, "AGTUSDT", []).Should().BeTrue();
+    }
+
+    [Fact]
+    public void An_open_coin_is_labeled_by_who_opened_it()
+    {
+        ExternalBook.BookLabel("EVAAUSDT", [new ExternalBook.OutsideMark("EVAAUSDT", Opened, false, "news-abc123")])
+            .Should().Be(ExternalBook.NewsBook);
+        ExternalBook.BookLabel("EVAAUSDT", [new ExternalBook.OutsideMark("EVAAUSDT", Opened, false, "pump-abc123")])
+            .Should().Be(ExternalBook.PumpBook);
+        ExternalBook.BookLabel("EVAAUSDT", [new ExternalBook.OutsideMark("EVAAUSDT", Opened, false, "fund-abc123")])
+            .Should().Be(ExternalBook.FundingBook);
+        ExternalBook.BookLabel("EVAAUSDT", [new ExternalBook.OutsideMark("EVAAUSDT", Opened, false, "web_abc", Manual: true)])
+            .Should().Be(ExternalBook.ManualBook);
+        ExternalBook.BookLabel("EVAAUSDT", []).Should().Be(ExternalBook.ManualBook);
+    }
+
+    [Fact]
+    public void A_desk_leaves_a_coin_that_another_book_now_holds()
+    {
+        ExternalBook.DeskMayManage("news-", "SHORT", 10m, "Short", 10m, ["news-abc-sl"]).Should().BeTrue();
+        ExternalBook.DeskMayManage("news-", "SHORT", 10m, "Long", 10m, ["news-abc-sl"]).Should().BeFalse();
+        ExternalBook.DeskMayManage("news-", "SHORT", 10m, "Short", 10m, ["sl0123456789abcdef"]).Should().BeFalse();
+        ExternalBook.DeskOwnsPosition("Long", 4m, "Long", 2m).Should().BeTrue();
+        ExternalBook.DeskOwnsPosition("Long", 4m, "Long", 8m).Should().BeFalse();
     }
 
     [Fact]

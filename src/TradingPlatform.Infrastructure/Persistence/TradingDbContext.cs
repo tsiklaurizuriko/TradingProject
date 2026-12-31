@@ -206,7 +206,10 @@ public sealed class TradingDbContext : DbContext, IUnitOfWork
 
                 if (!property.IsModified)
                 {
+                    // Setting only the original value makes EF see the stale current value as an edit and write it back.
+                    property.CurrentValue = database[name];
                     property.OriginalValue = database[name];
+                    property.IsModified = false;
                     continue;
                 }
 

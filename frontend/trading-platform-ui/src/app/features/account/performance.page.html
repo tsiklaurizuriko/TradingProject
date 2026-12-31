@@ -4,15 +4,15 @@
       icon="wallet"
       label="Equity"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="money(equity())"
-      [sub]="equitySub()"
+      [value]="known() ? money(equity()) : '—'"
+      [sub]="known() ? equitySub() : '—'"
       [subClass]="pnlClass(netPnl())"
     />
     <app-metric-card
       icon="trend"
       label="Today's PnL"
       [loading]="trading.loading() && !trading.overview()"
-      [value]="signedMoney(todaysPnl())"
+      [value]="known() ? signedMoney(todaysPnl()) : '—'"
       [valueClass]="pnlClass(todaysPnl())"
       [sub]="closedCount() ? weekClosed() + ' closed in 7 days' : 'Includes open mark-to-market'"
       [subClass]="pnlClass(todaysPnl())"
@@ -20,14 +20,14 @@
     <app-metric-card
       icon="chart"
       label="Unrealized"
-      [value]="signedMoney(unrealized())"
+      [value]="known() ? signedMoney(unrealized()) : '—'"
       [valueClass]="pnlClass(unrealized())"
-      [sub]="openPositions() + ' open · ' + openTrades() + ' in trade'"
+      [sub]="known() ? openPositions() + ' open position' + (openPositions() === 1 ? '' : 's') : '—'"
     />
     <app-metric-card
       icon="trades"
       label="Realized PnL"
-      [value]="signedMoney(realized())"
+      [value]="known() ? signedMoney(realized()) : '—'"
       [valueClass]="pnlClass(realized())"
       [sub]="netLabel()"
     />
@@ -49,14 +49,14 @@
     <app-metric-card
       icon="briefcase"
       label="Max drawdown"
-      [value]="closedCount() ? money(drawdown()) : '—'"
+      [value]="closedCount() ? money(drawdown()) + ' USDT' : '—'"
       [valueClass]="drawdown() > 0 ? 'pnl-neg' : ''"
       [sub]="'Avg hold ' + hold()"
     />
     <app-metric-card
       icon="trades"
       label="Closed trades"
-      [value]="'' + closedCount()"
+      [value]="known() ? '' + closedCount() : '—'"
       [sub]="streakSub()"
     />
   </section>
@@ -97,7 +97,6 @@
         </div>
       </div>
       <div class="perf-wl">
-        <span class="tiny">Win / loss mix</span>
         <div class="progress">
           <span class="is-win" [style.width.%]="winShare()"></span>
         </div>
@@ -128,7 +127,7 @@
             <tbody>
               @for (row of visibleStrategyRows(); track row.name) {
                 <tr>
-                  <td>{{ row.name }}</td>
+                  <td>{{ deskDisplayName(row.name) }}</td>
                   <td class="num">{{ row.bots || '—' }}</td>
                   <td class="num">{{ row.closed }}</td>
                   <td class="num">{{ row.closed ? rate(row.winRate) : '—' }}</td>
@@ -143,10 +142,9 @@
     <section class="panel compact">
       <div class="section-head">
         <h2>By coin</h2>
-        <span class="tiny">Closed fills</span>
       </div>
       @if (coinRows().length === 0) {
-        <p class="muted tiny">No closed trades to split yet. Open positions still show in Unrealized.</p>
+        <p class="muted tiny">No closed trades yet.</p>
       } @else {
         <div class="table-scroll">
           <table class="data-table">

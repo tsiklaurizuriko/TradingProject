@@ -250,6 +250,9 @@ public sealed class LiveAccountSnapshot
     public string? Message { get; set; }
     public IReadOnlyList<LiveHolding> Holdings { get; set; } = [];
     public IReadOnlyList<LiveOpenOrder> OpenOrders { get; set; } = [];
+
+    /// <summary>False when Binance did not return the whole order list. An order missing from it may still rest.</summary>
+    public bool OpenOrdersFresh { get; set; } = true;
     public IReadOnlyList<LiveOpenPosition> OpenPositions { get; set; } = [];
     public bool FuturesBookFresh { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }

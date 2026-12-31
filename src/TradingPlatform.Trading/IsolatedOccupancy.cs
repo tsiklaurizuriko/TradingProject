@@ -49,6 +49,20 @@ public static class IsolatedOccupancy
             && row.Quantity > 0m);
     }
 
+    public static bool HasOpenOrder(string symbol, IReadOnlyList<LiveOpenOrder>? orders) =>
+        orders is not null
+        && orders.Any(row => string.Equals(CoinKey(row.Symbol), CoinKey(symbol), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A filled position or a working order occupies the Isolated coin until it is gone.</summary>
+    public static bool IsCoinBusy(
+        string symbol,
+        IReadOnlyList<Position> book,
+        IReadOnlyList<LiveOpenPosition>? live,
+        IReadOnlyList<LiveOpenOrder>? orders,
+        bool liveAuthoritative,
+        DateTimeOffset now) =>
+        IsCoinOpen(symbol, book, live, liveAuthoritative, now) || HasOpenOrder(symbol, orders);
+
     public static string NormalizeSide(string side) =>
         side is "Buy" or "BUY" or "Long" or "LONG" ? "Long"
         : side is "Sell" or "SELL" or "Short" or "SHORT" ? "Short"
@@ -232,8 +246,8 @@ public static class IsolatedOccupancy
 
     /// <summary>
     /// Who may receive a new local row for an exchange position.
-    /// The bot that placed the entry keeps the coin even when its strategy is already at the limit.
-    /// Another strategy can take an unclaimed coin only while it is still under its written limit.
+    /// Only the bot that placed the entry keeps the coin, even when its strategy is already at the limit.
+    /// A coin opened on Binance by hand is not given to a bot.
     /// </summary>
     public static Bot? PickOwnerForNewRow(
         string symbol,
@@ -243,43 +257,24 @@ public static class IsolatedOccupancy
         IReadOnlyDictionary<Guid, HashSet<string>> used,
         Guid? entryBotId)
     {
+        _ = caps;
+        _ = used;
         var key = CoinKey(symbol);
         if (book.Any(row => row.Quantity > 0m && string.Equals(CoinKey(row.Symbol), key, StringComparison.OrdinalIgnoreCase)))
         {
             return PickLiveOwner(symbol, bots, book, TradingMode.Live);
         }
 
-        var candidates = bots
-            .Where(bot =>
-                bot.Mode == TradingMode.Live
-                && bot.Status == BotStatus.Running
-                && string.Equals(CoinKey(bot.Symbol), key, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(bot => bot.StartedAt ?? DateTimeOffset.MaxValue)
-            .ThenBy(bot => bot.Id)
-            .ToList();
-        if (entryBotId is Guid openedBy)
+        if (entryBotId is not Guid openedBy || openedBy == Guid.Empty)
         {
-            var entry = candidates.FirstOrDefault(bot => bot.Id == openedBy);
-            if (entry is not null)
-            {
-                return entry;
-            }
+            return null;
         }
 
-        foreach (var bot in candidates)
-        {
-            if (!caps.TryGetValue(bot.Id, out var slot) || slot.StrategyId == Guid.Empty)
-            {
-                continue;
-            }
-
-            if (UsedSlots(used, slot.StrategyId) < CapOf(slot.MaxSimultaneousPositions))
-            {
-                return bot;
-            }
-        }
-
-        return null;
+        return bots.FirstOrDefault(bot =>
+            bot.Id == openedBy
+            && bot.Mode == TradingMode.Live
+            && bot.Status == BotStatus.Running
+            && string.Equals(CoinKey(bot.Symbol), key, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>

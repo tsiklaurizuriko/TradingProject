@@ -50,7 +50,7 @@ public sealed class BotEngineWorker : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Paper bot engine cycle failed");
+                _logger.LogWarning(ex, "Bot engine cycle failed");
             }
 
             try

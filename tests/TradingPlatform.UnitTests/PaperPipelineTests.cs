@@ -355,6 +355,19 @@ public sealed class PaperPipelineTests
             TakeProfitPrice = 52_000m,
             OpenedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
         });
+        db.Orders.Add(new TradingPlatform.Domain.Orders.Order
+        {
+            BotId = bot.Id,
+            Symbol = "BTCUSDT",
+            Side = OrderSide.Buy,
+            Type = OrderType.Market,
+            Status = OrderStatus.Filled,
+            Quantity = 0.01m,
+            FilledQuantity = 0.01m,
+            ClientOrderId = ExternalBook.BotOrderPrefix(bot.Id) + "1",
+            Mode = TradingMode.Live,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10)
+        });
         await db.SaveChangesAsync();
 
         var candles = CrossingCandles();
@@ -706,7 +719,7 @@ public sealed class PaperPipelineTests
                 ["BTCUSDT"] = _last
             });
 
-        public Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetPaperUniverseAsync(
+        public Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult(Universe);
 

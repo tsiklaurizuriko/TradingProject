@@ -1,14 +1,13 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
-import { RouterLink } from '@angular/router';
-import { TradingHubService } from '../../core/realtime/trading-hub.service';
+import { Router, RouterLink } from '@angular/router';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, NewsActivityItem, NewsDeskDto, NewsOrderItem, UnexplainedPumpCheck, UnexplainedPumpDesk, UnexplainedPumpPosition, money, pct, pnlClass, price, pumpClosedPositions, pumpOpenPositions, pumpTimeLeft, pumpWaitingChecks, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, FundingTakeDesk, NewsDeskDto, NewsOrderItem, UnexplainedPumpDesk, botBookResult, fundingDeskFigures, hasBotId, isExternalPosition, knownSumNote, knownSumText, money, newsDeskFigures, pct, pnlClass, price, pumpDeskFigures, signedMoney } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
 import { TradingChartComponent } from '../../shared/chart/trading-chart';
-import { AllocationChartComponent, GoalProgressComponent, PnlChartComponent, RiskOverviewComponent } from '../../shared/charts/overview-charts';
+import { AllocationChartComponent, PnlChartComponent, RiskOverviewComponent } from '../../shared/charts/overview-charts';
+import { startDeskPoll } from '../../shared/desk/desk-poll';
 import { MarketWatchlistComponent } from '../../shared/market/market-watchlist';
-import { BotTableComponent } from '../../shared/tables/tables';
 import { LedgerBookComponent } from '../../shared/tables/ledger-book';
 import { MetricCardComponent, ConfirmModalComponent } from '../../shared/ui/ui-kit';
 
@@ -16,10 +15,8 @@ import { MetricCardComponent, ConfirmModalComponent } from '../../shared/ui/ui-k
   selector: 'app-dashboard-page',
   imports: [
     MetricCardComponent,
-    GoalProgressComponent,
     TradingChartComponent,
     MarketWatchlistComponent,
-    BotTableComponent,
     LedgerBookComponent,
     PnlChartComponent,
     AllocationChartComponent,
@@ -32,28 +29,33 @@ import { MetricCardComponent, ConfirmModalComponent } from '../../shared/ui/ui-k
 })
 export class DashboardPage {
   readonly trading = inject(TradingService);
-  readonly hub = inject(TradingHubService);
   readonly ui = inject(UiStateService);
   private readonly toast = inject(ToastService);
+  private readonly router = inject(Router);
   readonly money = money;
   readonly pct = pct;
   readonly price = price;
   readonly signedMoney = signedMoney;
-  readonly timeLeft = pumpTimeLeft;
   readonly pnlClass = pnlClass;
   readonly timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'];
   readonly Math = Math;
-  busy: false | 'starting' | 'stopping' = false;
+  readonly busy = signal<false | 'starting' | 'stopping'>(false);
   readonly confirmStartAll = signal(false);
+  /** Null until the first successful load. A later failure keeps the last known values. */
   readonly newsDesk = signal<NewsDeskDto | null>(null);
   readonly pumpDesk = signal<UnexplainedPumpDesk | null>(null);
-  readonly newsOrders = signal<NewsOrderItem[]>([]);
-  readonly newsTab = signal<'decisions' | 'signals' | 'open' | 'history'>('decisions');
-  readonly newsSignals = computed(() => (this.newsDesk()?.activity ?? []).filter(row => row.verdict === 'LONG' || row.verdict === 'SHORT'));
-  readonly newsOpen = computed(() => this.newsOrders().filter(row => row.filledAt && !row.closedAt));
-  readonly newsHistory = computed(() => this.newsOrders().filter(row => !row.filledAt || row.closedAt).slice(0, 20));
-  readonly newsList = computed(() => (this.newsTab() === 'signals' ? this.newsSignals() : this.newsRows()));
-  readonly pumpTab = signal<'open' | 'waiting' | 'history'>('open');
+  readonly fundingDesk = signal<FundingTakeDesk | null>(null);
+  readonly newsOrders = signal<NewsOrderItem[] | null>(null);
+  readonly desksTried = signal(false);
+  private deskSeq = 0;
+  private deskApplied = 0;
+  readonly newsFigures = computed(() => newsDeskFigures(this.newsOrders()));
+  readonly pumpFigures = computed(() => pumpDeskFigures(this.pumpDesk()));
+  readonly fundingFigures = computed(() => fundingDeskFigures(this.fundingDesk()));
+  readonly knownSumText = knownSumText;
+  readonly knownSumNote = knownSumNote;
+  readonly moneyKnown = computed(() => this.trading.overview() !== null || this.trading.exchange() !== null);
+  readonly runningBots = computed(() => this.modeBots().filter((bot) => bot.status === 'Running').length);
 
   formatUsd(value: number | null | undefined): string {
     if (value === null || value === undefined || Number.isNaN(value)) {
@@ -92,38 +94,30 @@ export class DashboardPage {
     return Math.max(0, equity - available - unrealized);
   });
 
-  readonly isLive = computed(() => this.ui.isLive());
-
   readonly equity = computed(() => {
     const overview = this.trading.overview();
     const exchange = this.trading.exchange();
-    if (this.isLive()) {
-      const fromOverview = overview?.liveHasKeys ? overview.liveEquity : null;
-      if (fromOverview != null && fromOverview > 0) {
-        return fromOverview;
-      }
-      const usdt =
-        (overview?.liveSpotUsdt ?? 0) +
-        (overview?.liveFundingUsdt ?? 0) +
-        (overview?.liveFuturesUsdt ?? 0);
-      if (usdt > 0) {
-        return usdt;
-      }
-      const total = exchange?.totalEquity ?? 0;
-      if (total > 0) {
-        return total;
-      }
-      return (exchange?.spotUsdt ?? 0) + (exchange?.fundingUsdt ?? 0) + (exchange?.futuresUsdt ?? 0);
+    const fromOverview = overview?.liveHasKeys ? overview.liveEquity : null;
+    if (fromOverview != null && fromOverview > 0) {
+      return fromOverview;
     }
-    return overview?.portfolioValue ?? 0;
+    const usdt =
+      (overview?.liveSpotUsdt ?? 0) +
+      (overview?.liveFundingUsdt ?? 0) +
+      (overview?.liveFuturesUsdt ?? 0);
+    if (usdt > 0) {
+      return usdt;
+    }
+    const total = exchange?.totalEquity ?? 0;
+    if (total > 0) {
+      return total;
+    }
+    return (exchange?.spotUsdt ?? 0) + (exchange?.fundingUsdt ?? 0) + (exchange?.futuresUsdt ?? 0);
   });
 
   readonly available = computed(() => {
     const overview = this.trading.overview();
-    if (this.isLive()) {
-      return overview?.liveAvailable ?? overview?.liveFuturesUsdt ?? this.trading.exchange()?.futuresUsdt ?? this.trading.exchange()?.usdtFree ?? 0;
-    }
-    return overview?.availableBalance ?? 0;
+    return overview?.liveAvailable ?? overview?.liveFuturesUsdt ?? this.trading.exchange()?.futuresUsdt ?? this.trading.exchange()?.usdtFree ?? 0;
   });
 
   readonly liveWalletSub = computed(() => {
@@ -136,16 +130,11 @@ export class DashboardPage {
     return `Spot ${spot} · Futures ${futures}${fundingPart}`;
   });
 
-  readonly unrealized = computed(() =>
-    this.isLive() ? (this.trading.overview()?.liveUnrealizedPnL ?? 0) : (this.trading.overview()?.unrealizedPnL ?? 0),
-  );
+  readonly unrealized = computed(() => this.trading.overview()?.liveUnrealizedPnL ?? 0);
 
-  readonly todaysPnL = computed(() =>
-    this.isLive() ? (this.trading.overview()?.liveTodaysPnL ?? 0) : (this.trading.overview()?.todaysPnL ?? 0),
-  );
+  readonly todaysPnL = computed(() => this.trading.overview()?.liveTodaysPnL ?? 0);
 
   readonly modeBots = computed(() => this.trading.workspaceBots());
-  readonly activeBots = computed(() => this.modeBots().filter((bot) => !bot.isNotActive));
   readonly modePositions = computed(() => this.trading.workspacePositions());
   readonly modeTrades = computed(() => this.trading.workspaceTrades());
   readonly chartDays = computed(() => {
@@ -184,160 +173,86 @@ export class DashboardPage {
     }),
   );
 
-  readonly monthlyPnL = computed(() => {
+  readonly botResult = computed(() => {
     const snap = this.trading.performance();
-    if (snap && snap.mode === this.ui.workspace() && snap.monthlyPnL != null) {
-      return snap.monthlyPnL;
+    if (!snap || snap.mode !== this.ui.workspace()) {
+      return null;
     }
-    const now = new Date();
-    const prefix = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-    const closedThisMonth = this.modeTrades()
-      .filter((trade) => trade.closedAt?.startsWith(prefix))
-      .reduce((sum, trade) => sum + trade.pnL, 0);
-    return closedThisMonth + this.unrealized();
+    return botBookResult(snap.strategyResults);
   });
 
-  readonly systems = computed(() => {
-    const restOk = !this.trading.error();
-    const running = this.modeBots().some((bot) => bot.status === 'Running');
-    const riskLocked = this.modeBots().some((bot) => (bot.lastError ?? '').toLowerCase().includes('risk'));
-    return [
-      { label: this.isLive() ? 'Binance' : 'Market data', ok: restOk, tone: restOk ? 'ok' : 'bad' },
-      { label: 'WebSocket', ok: this.hub.connected(), tone: this.hub.connected() ? 'ok' : 'warn' },
-      ...(this.isLive() ? [{ label: 'User Stream', ok: true, tone: 'ok' as const }] : []),
-      { label: 'Trading Engine', ok: running || restOk, tone: running ? 'ok' : 'warn' },
-      { label: 'Risk Manager', ok: !riskLocked, tone: riskLocked ? 'bad' : 'ok' },
-      { label: 'Database', ok: this.trading.health()?.status === 'Healthy', tone: this.trading.health()?.status === 'Healthy' ? 'ok' : 'warn' },
+  /** Closed and open result of every bot. A hand position is not included. */
+  readonly botHistory = computed(() => {
+    const bot = this.botResult();
+    const news = this.newsFigures();
+    const pump = this.pumpFigures();
+    const funding = this.fundingFigures();
+    if (!bot || !news || !pump || !funding) {
+      return null;
+    }
+    const parts = [
+      { value: bot.total, pending: 0 },
+      news.result,
+      pump.result,
+      funding.result,
     ];
-  });
-
-  readonly systemHealth = computed(() => {
-    if (this.trading.error()) {
-      return { label: 'Offline', cls: 'badge-error', tone: 'bad' as const };
-    }
-    if (!this.hub.connected()) {
-      return { label: 'Degraded', cls: 'badge-paused', tone: 'warn' as const };
-    }
-    return { label: 'Healthy', cls: 'badge-ok', tone: 'ok' as const };
+    const known = parts.filter((part) => part.value != null);
+    return {
+      value: known.length === 0 ? null : known.reduce((sum, part) => sum + (part.value ?? 0), 0),
+      pending: parts.reduce((sum, part) => sum + part.pending, 0),
+    };
   });
 
   constructor() {
     void this.loadChart();
-    void this.loadNews();
-    void this.loadPump();
-    const timer = setInterval(() => {
-      void this.loadNews();
-      void this.loadPump();
-    }, 15000);
-    inject(DestroyRef).onDestroy(() => clearInterval(timer));
+    startDeskPoll(inject(DestroyRef), () => this.loadDesks(), this.trading.desksChanged);
   }
 
-  pumpPositions(): UnexplainedPumpPosition[] {
-    return this.pumpDesk()?.positions ?? [];
+  strategyOpenCount(): number {
+    return this.modePositions().filter((row) => (row.quantity ?? 0) > 0 && hasBotId(row.botId) && !isExternalPosition(row)).length;
   }
 
-  pumpChecks(): UnexplainedPumpCheck[] {
-    return this.pumpDesk()?.decisions ?? [];
-  }
-
-  pumpOpen(): UnexplainedPumpPosition[] {
-    return pumpOpenPositions(this.pumpPositions());
-  }
-
-  pumpHistory(): UnexplainedPumpPosition[] {
-    return pumpClosedPositions(this.pumpPositions());
-  }
-
-  pumpWaiting(): UnexplainedPumpCheck[] {
-    return pumpWaitingChecks(this.pumpPositions(), this.pumpChecks(), this.pumpDesk()?.lastScanUtc);
-  }
-
-  pumpResult(row: UnexplainedPumpPosition): string {
-    if (!row.pnlKnown || row.pnl == null) {
-      return row.open ? '—' : 'Pending';
+  deskBadge(on: boolean | undefined, onLabel: string): string {
+    if (on === undefined) {
+      return this.desksTried() ? 'Unknown' : 'Loading…';
     }
-    return signedMoney(row.pnl);
+    return on ? onLabel : 'Stopped';
   }
 
-  newsRows(): NewsActivityItem[] {
-    return (this.newsDesk()?.activity ?? []).slice(0, 8);
-  }
-
-  newsExitLabel(row: NewsOrderItem): string {
-    if (!row.filledAt) {
-      return row.status === 'NOT_SENT' ? 'Not sent' : 'Not filled';
+  /** Enter on Start all or Stop all bubbles to the card; only a key on the card itself opens the desk. */
+  openByKey(event: Event): void {
+    if (event.target !== event.currentTarget) {
+      return;
     }
-    switch (row.exitReason) {
-      case 'stop': return 'Stop loss';
-      case 'take': return 'Take profit';
-      case 'horizon': return 'Time exit';
-      case 'manual': return 'Closed by hand';
-      default: return 'Closed';
+    event.preventDefault();
+    void this.router.navigateByUrl('/bots');
+  }
+
+  /** Each part keeps its last known value when its own request fails. */
+  private async loadDesks(): Promise<void> {
+    const seq = ++this.deskSeq;
+    const [news, orders, pump, funding] = await Promise.allSettled([
+      this.trading.newsDesk(),
+      this.trading.newsOrders(),
+      this.trading.pumpShorts(),
+      this.trading.fundingTake(),
+    ]);
+    if (seq < this.deskApplied) {
+      return;
     }
-  }
-
-  newsExitClass(row: NewsOrderItem): string {
-    if (!row.filledAt || row.exitReason === 'stop') return 'badge badge-error';
-    if (row.exitReason === 'take') return 'badge badge-ok';
-    return 'badge badge-stopped';
-  }
-
-  pumpScanning(): boolean {
-    return this.pumpDesk()?.enabled === true;
-  }
-
-  riseLine(card: UnexplainedPumpCheck): string {
-    const percent = Math.round((card.rise || 0) * 100);
-    const span = card.daySpan === 2 ? '2 days' : '24 hours';
-    return percent > 0 ? `Up ${percent}% in ${span}` : 'Rise checked';
-  }
-
-  newsVerdict(card: NewsActivityItem): string {
-    if (card.verdict === 'LONG') {
-      return 'Long';
+    this.deskApplied = seq;
+    this.desksTried.set(true);
+    if (news.status === 'fulfilled') {
+      this.newsDesk.set(news.value);
     }
-    if (card.verdict === 'SHORT') {
-      return 'Short';
+    if (orders.status === 'fulfilled') {
+      this.newsOrders.set(orders.value);
     }
-    return 'No trade';
-  }
-
-  orderLabel(state: string): string {
-    switch (state) {
-      case 'Filled': return 'Order filled';
-      case 'Sent': return 'Order sent';
-      case 'Closed': return 'Position closed';
-      case 'Rejected': return 'Risk rejected';
-      default: return 'No order';
+    if (pump.status === 'fulfilled') {
+      this.pumpDesk.set(pump.value);
     }
-  }
-
-  when(value: string | null | undefined): string {
-    if (!value) {
-      return '—';
-    }
-    const date = new Date(value);
-    if (Number.isNaN(date.getTime())) {
-      return value;
-    }
-    return date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-  }
-
-  private async loadNews(): Promise<void> {
-    try {
-      const [desk, orders] = await Promise.all([this.trading.newsDesk(), this.trading.newsOrders().catch(() => this.newsOrders())]);
-      this.newsDesk.set(desk);
-      this.newsOrders.set(orders);
-    } catch {
-      this.newsDesk.set(this.newsDesk());
-    }
-  }
-
-  private async loadPump(): Promise<void> {
-    try {
-      this.pumpDesk.set(await this.trading.pumpShorts());
-    } catch {
-      this.pumpDesk.set(this.pumpDesk());
+    if (funding.status === 'fulfilled') {
+      this.fundingDesk.set(funding.value);
     }
   }
 
@@ -355,17 +270,12 @@ export class DashboardPage {
     await this.loadChart();
   }
 
-  readonly startAllTitle = computed(() => (this.isLive() ? 'LIVE TRADING WARNING' : 'Start All Bots'));
-  readonly startAllMessage = computed(() => {
-    if (!this.isLive()) {
-      return 'This starts stopped live bots. Order submission still requires Trading:LiveTradingEnabled.';
-    }
-    return `Live bots only. Isolated still allows only one open position per coin. Each bot uses the stop, take, size, and leverage saved on its strategy. Available Balance ${money(this.available())}.`;
-  });
+  readonly startAllTitle = computed(() => 'Start All Bots');
+  readonly startAllMessage = computed(() =>
+    `Isolated still allows only one open position per coin. Each bot uses the stop, take, size, and leverage saved on its strategy. Available Balance ${money(this.available())}.`,
+  );
   readonly startAllWarning = computed(() =>
-    this.isLive()
-      ? 'Real Binance USD-M Isolated orders can fire as soon as a strategy signals. Planned Risk is not a guaranteed maximum loss.'
-      : '',
+    'Real Binance USD-M Isolated orders can fire as soon as a strategy signals. Planned Risk is not a guaranteed maximum loss.',
   );
 
   requestStartAll(): void {
@@ -373,16 +283,12 @@ export class DashboardPage {
       this.toast.show('Nothing to start', 'Every bot in this workspace is already running, or none exist yet.', 'info', 'bots');
       return;
     }
-    if (this.isLive() || this.ui.confirmStartAll()) {
-      this.confirmStartAll.set(true);
-      return;
-    }
-    void this.startAll();
+    this.confirmStartAll.set(true);
   }
 
   async startAll(): Promise<void> {
     this.confirmStartAll.set(false);
-    this.busy = 'starting';
+    this.busy.set('starting');
     try {
       const result = await this.trading.startWorkspaceAll();
       await this.trading.refresh();
@@ -390,7 +296,7 @@ export class DashboardPage {
         this.toast.show(
           'Partial start',
           `${result.started} ${this.ui.workspace()} bot(s) started, ${result.failed} skipped.${result.detail ? ' ' + result.detail : ''}`,
-          this.isLive() ? 'error' : 'info',
+          'error',
           'bots',
         );
       } else if (result.failed) {
@@ -399,18 +305,18 @@ export class DashboardPage {
         this.toast.show(
           `${this.ui.workspace()} bots started`,
           `${result.started} bot(s) are running in ${this.ui.workspace()} only.`,
-          this.isLive() ? 'error' : 'success',
+          'error',
         );
       }
     } catch {
       this.toast.show('Start failed', 'Could not start bots.', 'error', 'bots');
     } finally {
-      this.busy = false;
+      this.busy.set(false);
     }
   }
 
   async stopAll(): Promise<void> {
-    this.busy = 'stopping';
+    this.busy.set('stopping');
     try {
       const result = await this.trading.stopWorkspaceAll();
       await this.trading.refresh();
@@ -434,7 +340,7 @@ export class DashboardPage {
     } catch {
       this.toast.show('Stop failed', 'Could not stop one or more bots.', 'error', 'bots');
     } finally {
-      this.busy = false;
+      this.busy.set(false);
     }
   }
 
@@ -442,7 +348,7 @@ export class DashboardPage {
     try {
       await this.trading.startWorkspaceBot(bot);
       await this.trading.refresh();
-      this.toast.show(`${this.ui.workspace()} bot started`, `${bot.symbol} is running.`, this.isLive() ? 'error' : 'success');
+      this.toast.show('Bot started', `${bot.symbol} is running.`, 'error');
     } catch (error) {
       this.toast.show('Start blocked', error instanceof Error ? error.message : 'Could not start this bot.', 'error');
     }

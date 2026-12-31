@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
+using TradingPlatform.Binance;
 
 namespace TradingPlatform.Research;
 
@@ -326,42 +327,11 @@ public sealed class BinanceFuturesHistoryClient
         return Dedupe(rows, r => r.OpenTime);
     }
 
-    private async Task<JsonDocument?> GetDocumentAsync(
+    private Task<JsonDocument?> GetDocumentAsync(
         string url,
         CancellationToken cancellationToken,
-        bool emptyOnBadRequest = false)
-    {
-        Exception? last = null;
-        for (var attempt = 1; attempt <= _retries; attempt++)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
-            {
-                using var response = await _http.GetAsync(url, cancellationToken);
-                if (response.StatusCode == HttpStatusCode.TooManyRequests)
-                {
-                    await Task.Delay(_pause * attempt, cancellationToken);
-                    continue;
-                }
-
-                if (emptyOnBadRequest && response.StatusCode == HttpStatusCode.BadRequest)
-                {
-                    return null;
-                }
-
-                response.EnsureSuccessStatusCode();
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-                return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            }
-            catch (HttpRequestException ex)
-            {
-                last = ex;
-                await Task.Delay(_pause * attempt, cancellationToken);
-            }
-        }
-
-        throw last ?? new HttpRequestException($"Binance request failed: {url}");
-    }
+        bool emptyOnBadRequest = false) =>
+        BinancePublicGet.GetDocumentAsync(_http, url, cancellationToken, _retries, _pause, emptyOnBadRequest);
 
     private Task DelayAsync(CancellationToken cancellationToken) =>
         _pause <= TimeSpan.Zero ? Task.CompletedTask : Task.Delay(_pause, cancellationToken);

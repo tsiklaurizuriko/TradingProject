@@ -15,6 +15,7 @@
     <ProjectReference Include="..\TradingPlatform.News\TradingPlatform.News.csproj" />
     <ProjectReference Include="..\TradingPlatform.Risk\TradingPlatform.Risk.csproj" />
     <ProjectReference Include="..\TradingPlatform.Strategies\TradingPlatform.Strategies.csproj" />
+    <ProjectReference Include="..\TradingPlatform.Bots\TradingPlatform.Bots.csproj" />
     <ProjectReference Include="..\TradingPlatform.Trading\TradingPlatform.Trading.csproj" />
   </ItemGroup>
   <ItemGroup>

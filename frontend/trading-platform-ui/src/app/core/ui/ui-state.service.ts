@@ -1,7 +1,7 @@
 import { Injectable, computed, signal } from '@angular/core';
 
 export type TradingMode = 'paper' | 'testnet' | 'live';
-export type WorkspaceMode = 'Paper' | 'Live';
+export type WorkspaceMode = 'Live';
 export type NotifyTopic = 'bots' | 'trades' | 'risk' | 'connection' | 'system';
 export interface NotifyPrefs {
   bots: boolean;
@@ -46,7 +46,6 @@ export class UiStateService {
   readonly isLive = computed(() => true);
   readonly liveSetup = signal(false);
   readonly showLiveChrome = computed(() => true);
-  readonly liveWarning = computed(() => true);
   readonly workspace = computed<WorkspaceMode>(() => 'Live');
 
   constructor() {
@@ -55,12 +54,12 @@ export class UiStateService {
 
   setMode(mode: TradingMode, _liveEnabled: boolean): { accepted: boolean; message: string } {
     if (mode !== 'live') {
-      return { accepted: false, message: 'Paper and testnet are not supported. Live is the only trading mode, and order submission stays off until it is enabled.' };
+      return { accepted: false, message: 'Only the live trading environment is supported. Order submission stays off until it is enabled.' };
     }
     this.mode.set('live');
     localStorage.setItem(MODE_KEY, 'live');
     this.liveSetup.set(false);
-    return { accepted: true, message: 'Live mode. Order submission stays off until Trading:LiveTradingEnabled is true.' };
+    return { accepted: true, message: 'Order submission stays off until Trading:LiveTradingEnabled is true.' };
   }
 
   beginLiveSetup(): void {
@@ -149,10 +148,6 @@ export class UiStateService {
     this.collapsedPanels.set(next);
     localStorage.setItem(COLLAPSE_KEY, JSON.stringify(next));
   }
-}
-
-function readMode(): TradingMode {
-  return localStorage.getItem(MODE_KEY) === 'live' ? 'live' : 'paper';
 }
 
 function readFlag(key: string, fallback: boolean): boolean {

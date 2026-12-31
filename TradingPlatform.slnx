@@ -8,6 +8,7 @@
     <Project Path="src/TradingPlatform.Execution/TradingPlatform.Execution.csproj" />
     <Project Path="src/TradingPlatform.MarketData/TradingPlatform.MarketData.csproj" />
     <Project Path="src/TradingPlatform.Trading/TradingPlatform.Trading.csproj" />
+    <Project Path="src/TradingPlatform.Bots/TradingPlatform.Bots.csproj" />
     <Project Path="src/TradingPlatform.Backtesting/TradingPlatform.Backtesting.csproj" />
     <Project Path="src/TradingPlatform.Research/TradingPlatform.Research.csproj" />
     <Project Path="src/TradingPlatform.News/TradingPlatform.News.csproj" />

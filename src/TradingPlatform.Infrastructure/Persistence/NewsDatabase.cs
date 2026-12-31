@@ -183,8 +183,26 @@ public sealed class NewsDatabase
                 && row.SignalTimeUtc >= since,
             cancellationToken);
 
-    public async Task<int> ApprovedOpenCountAsync(CancellationToken cancellationToken) =>
-        await _db.NewsTradingSignals.CountAsync(row => row.RiskDecision == "Approved" && row.OrderDecision != "REJECTED", cancellationToken);
+    /// <summary>
+    /// News positions open now, plus orders Binance has not answered yet. Old signals and closed trades do not count.
+    /// <paramref name="heldCoins"/> is the fresh Binance position list, or null when it is not fresh. A stop can close a
+    /// position before its row is marked closed, so a coin missing from that list is not counted.
+    /// </summary>
+    public async Task<int> OpenPositionCountAsync(IReadOnlySet<string>? heldCoins, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var sentSince = now.AddDays(-3);
+        var rows = await _db.NewsTradeExecutions.AsNoTracking()
+            .Where(row => row.ClosedAtUtc == null
+                && (row.OrderFilledAtUtc != null
+                    || (row.Status == NewsTradeExecution.SendingStatus && row.OrderRequestedAtUtc >= sentSince)))
+            .Select(row => new { row.Symbol, row.OrderFilledAtUtc })
+            .ToListAsync(cancellationToken);
+        // A fill from the last minutes may be newer than the list.
+        return rows.Count(row => heldCoins is null
+            || row.OrderFilledAtUtc is not { } filled
+            || now - filled < TimeSpan.FromMinutes(3)
+            || heldCoins.Contains(row.Symbol));
+    }
 
     public async Task<NewsTradingSession> GetOrCreateSessionAsync(CancellationToken cancellationToken)
     {

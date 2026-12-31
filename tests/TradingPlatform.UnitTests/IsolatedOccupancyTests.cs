@@ -213,6 +213,14 @@ public sealed class IsolatedOccupancyTests
             .Should().BeTrue();
         IsolatedOccupancy.IsCoinOpen("CELOUSDT", book, [], liveAuthoritative: true, DateTimeOffset.UtcNow)
             .Should().BeTrue();
+        IsolatedOccupancy.IsCoinBusy(
+                "BTCUSDT",
+                [],
+                [],
+                [new LiveOpenOrder("BTCUSDT", "Buy", "LIMIT", "NEW", 0.01m, 0m, 50_000m, "1", "web_limit", DateTimeOffset.UtcNow, "Futures")],
+                liveAuthoritative: true,
+                DateTimeOffset.UtcNow)
+            .Should().BeTrue();
     }
 
     [Fact]
@@ -382,8 +390,8 @@ public sealed class IsolatedOccupancyTests
 
         IsolatedOccupancy.UsedSlots(used, flat.StrategyVersion.StrategyId).Should().Be(5);
         IsolatedOccupancy.TryReserveSlot(used, flat.StrategyVersion.StrategyId, "NEWUSDT", 5).Should().BeFalse();
-        IsolatedOccupancy.PickOwnerForNewRow("AKEUSDT", [flat, impulse], [], caps, used, null)!.Id
-            .Should().Be(impulse.Id);
+        IsolatedOccupancy.PickOwnerForNewRow("AKEUSDT", [flat, impulse], [], caps, used, null)
+            .Should().BeNull();
     }
 
     [Fact]

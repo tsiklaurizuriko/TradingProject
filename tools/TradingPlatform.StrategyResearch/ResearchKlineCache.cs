@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using TradingPlatform.Binance;
 using TradingPlatform.Domain.Market;
 
 namespace TradingPlatform.StrategyResearch;
@@ -259,7 +260,7 @@ internal static class ResearchKlineCache
 
                 _nextRequestAt = DateTimeOffset.UtcNow.AddMilliseconds(400);
                 last?.Dispose();
-                last = await http.GetAsync(url, cancellationToken);
+                last = await BinanceHttpTransport.PublicGetAsync(http, url, cancellationToken);
             }
             finally
             {

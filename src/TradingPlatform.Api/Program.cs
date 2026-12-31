@@ -42,9 +42,9 @@ try
     await app.Services.InitializeDatabaseAsync(app.Environment, app.Lifetime.ApplicationStopping);
 
     app.UseMiddleware<CorrelationIdMiddleware>();
-    app.UseMiddleware<ExceptionHandlingMiddleware>();
-
+    // Outside the exception middleware, so the log shows the status the client got.
     app.UseSerilogRequestLogging();
+    app.UseMiddleware<ExceptionHandlingMiddleware>();
 
     var openApi = app.MapOpenApi();
     if (app.Environment.IsDevelopment())

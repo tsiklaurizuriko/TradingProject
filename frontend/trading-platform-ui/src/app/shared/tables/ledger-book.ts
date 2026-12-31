@@ -264,14 +264,7 @@ export class LedgerBookComponent {
   }
 
   emptyMessage(): string {
-    const tab = this.tab();
-    if (tab === 'open' && this.openKind() === 'conditional') {
-      return 'Isolated stop and take-profit waiting on Binance appear here.';
-    }
-    if (tab === 'fills') {
-      return 'Every Binance user trade for this workspace appears here, one row per fill.';
-    }
-    return 'Filled and cancelled orders for this workspace appear here.';
+    return '';
   }
 
   private filterCoin<T extends { symbol: string }>(rows: T[]): T[] {

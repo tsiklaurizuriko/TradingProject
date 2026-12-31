@@ -1,4 +1,5 @@
 import { Component, computed, input } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   BotDto,
   PositionDto,
@@ -6,6 +7,7 @@ import {
   StrategyDto,
   TradeDto,
   dailyPnlSeries,
+  deskDisplayName,
   money,
   signedMoney,
   strategyOccupancy,
@@ -178,12 +180,16 @@ export class GoalProgressComponent {
 
 @Component({
   selector: 'app-risk-overview',
+  imports: [RouterLink],
   template: `
     <section class="panel panel-fill compact risk-overview">
       <div class="section-head">
-        <h2>Risk Overview</h2>
+        <h2>Risk</h2>
+        @if (!showBook()) {
+          <a class="tiny" routerLink="/performance">Strategy results →</a>
+        }
       </div>
-      <div class="risk-split">
+      <div class="risk-split" [class.is-compact]="!showBook()">
         <div class="risk-metrics">
           <div class="risk-row">
             <span>Available <strong>{{ money(available()) }}</strong></span>
@@ -207,6 +213,7 @@ export class GoalProgressComponent {
             <span>Risk Lock <strong>{{ locked() ? 'ON' : 'Off' }}</strong></span>
           </div>
         </div>
+        @if (showBook()) {
         <div class="risk-book">
           @if (rows().length === 0) {
             <p class="tiny muted">No running strategies.</p>
@@ -249,11 +256,13 @@ export class GoalProgressComponent {
             </div>
           }
         </div>
+        }
       </div>
     </section>
   `,
 })
 export class RiskOverviewComponent {
+  readonly showBook = input(true);
   readonly risk = input<RiskProfileDto | null>(null);
   readonly strategies = input<StrategyDto[]>([]);
   readonly available = input(0);
@@ -279,7 +288,7 @@ export class RiskOverviewComponent {
         used.add(row.name.trim().toLowerCase());
         return {
           key: `book:${row.name}`,
-          name: row.name,
+          name: deskDisplayName(row.name),
           openCoins: row.openEntries,
           maxPositions: row.maxPositions ?? null,
           stopLossPercent: row.stopLossPercent ?? null,
