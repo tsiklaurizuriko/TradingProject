@@ -17,12 +17,37 @@ import {
   createChart,
   createSeriesMarkers,
 } from 'lightweight-charts';
-import { KlineBarDto, PositionDto, SignalDto, TradeDto, PatternOverlay, signalLabel } from '../../core/trading/trading.models';
+import { KlineBarDto, PositionDto, SignalDto, TradeDto, PatternOverlay, signalMark } from '../../core/trading/trading.models';
+
+type ChartMarker = {
+  time: UTCTimestamp;
+  position: 'aboveBar' | 'belowBar';
+  color: string;
+  shape: 'circle' | 'arrowUp' | 'arrowDown';
+  text: string;
+};
 
 @Component({
   selector: 'app-trading-chart',
-  template: `<div class="chart-canvas" #host></div>`,
-  styles: [':host { display:block; height:100%; min-height:0; } .chart-canvas { height:100%; min-height:240px; }'],
+  template: `
+    <div class="chart-canvas" #host></div>
+    @if (!bars().length) {
+      <p class="chart-empty">{{ emptyText() }}</p>
+    }
+  `,
+  styles: [`
+    :host { display:block; position:relative; height:100%; min-height:0; }
+    .chart-canvas { height:100%; min-height:240px; }
+    .chart-empty {
+      position:absolute;
+      inset:0;
+      display:grid;
+      place-items:center;
+      margin:0;
+      color: var(--text-secondary);
+      pointer-events:none;
+    }
+  `],
 })
 export class TradingChartComponent implements OnDestroy {
   private readonly host = viewChild.required<ElementRef<HTMLDivElement>>('host');
@@ -31,6 +56,8 @@ export class TradingChartComponent implements OnDestroy {
   readonly trades = input<TradeDto[]>([]);
   readonly signals = input<SignalDto[]>([]);
   readonly symbol = input('BTCUSDT');
+  readonly livePrice = input<number | null>(null);
+  readonly emptyText = input('Loading chart…');
   readonly patternOverlay = input<PatternOverlay | null>(null);
 
   private chart?: IChartApi;
@@ -41,6 +68,7 @@ export class TradingChartComponent implements OnDestroy {
   private neckline?: ISeriesApi<'Line'>;
   private markers?: { setMarkers(markers: object[]): void };
   private resize?: ResizeObserver;
+  private fitKey = '';
 
   constructor() {
     afterNextRender(() => this.build());
@@ -50,6 +78,7 @@ export class TradingChartComponent implements OnDestroy {
       this.trades();
       this.signals();
       this.symbol();
+      this.livePrice();
       this.patternOverlay();
       this.render();
     });
@@ -117,7 +146,7 @@ export class TradingChartComponent implements OnDestroy {
     if (!this.chart || !this.candles || !this.volume || !this.emaFast || !this.emaSlow) {
       return;
     }
-    const bars = this.bars();
+    const bars = withLivePrice(this.bars(), this.livePrice());
     this.candles.setData(
       bars.map((bar) => ({
         time: bar.time as UTCTimestamp,
@@ -136,40 +165,54 @@ export class TradingChartComponent implements OnDestroy {
     );
     this.emaFast.setData(ema(bars, 20));
     this.emaSlow.setData(ema(bars, 50));
-    const markers = [
+    const markers = collapseMarkers([
       ...this.signals()
-        .filter((item) => item.symbol === this.symbol() && Number.isFinite(Date.parse(item.timestamp)))
-        .map((item) => {
-          const long = signalLabel(item.signalType) === 'LONG';
-          return {
-            time: Math.floor(new Date(item.timestamp).getTime() / 1000) as UTCTimestamp,
-            position: long ? ('belowBar' as const) : ('aboveBar' as const),
-            color: long ? '#00c853' : '#ff3d57',
-            shape: long ? ('arrowUp' as const) : ('arrowDown' as const),
-            text: signalLabel(item.signalType),
-          };
+        .filter((item) => item.symbol === this.symbol())
+        .flatMap((item) => {
+          const mark = signalMark(item.signalType);
+          const time = snapToBar(item.timestamp, bars);
+          if (!time || mark === 'FLAT') {
+            return [];
+          }
+          const buy = mark === 'BUY';
+          return [{
+            time,
+            position: buy ? ('belowBar' as const) : ('aboveBar' as const),
+            color: buy ? '#00c853' : mark === 'EXIT' ? '#ffb020' : '#ff3d57',
+            shape: buy ? ('arrowUp' as const) : ('arrowDown' as const),
+            text: mark,
+          }];
         }),
       ...this.positions()
-        .filter((item) => item.symbol === this.symbol() && Number.isFinite(Date.parse(item.openedAt)))
-        .map((item) => ({
-          time: Math.floor(new Date(item.openedAt).getTime() / 1000) as UTCTimestamp,
-          position: 'belowBar' as const,
-          color: '#36a3ff',
-          shape: 'circle' as const,
-          text: 'ENTRY',
-        })),
+        .filter((item) => item.symbol === this.symbol())
+        .flatMap((item) => {
+          const time = snapToBar(item.openedAt, bars);
+          return time
+            ? [{
+                time,
+                position: 'belowBar' as const,
+                color: '#36a3ff',
+                shape: 'circle' as const,
+                text: 'ENTRY',
+              }]
+            : [];
+        }),
       ...this.trades()
-        .filter((item) => item.symbol === this.symbol() && item.closedAt && Number.isFinite(Date.parse(item.closedAt)))
-        .map((item) => ({
-          time: Math.floor(new Date(item.closedAt!).getTime() / 1000) as UTCTimestamp,
-          position: 'aboveBar' as const,
-          color: item.pnL >= 0 ? '#00c853' : '#ff3d57',
-          shape: 'arrowDown' as const,
-          text: 'EXIT',
-        })),
-      ...patternMarks(this.patternOverlay()),
-    ];
-    markers.sort((a, b) => Number(a.time) - Number(b.time));
+        .filter((item) => item.symbol === this.symbol() && item.closedAt)
+        .flatMap((item) => {
+          const time = snapToBar(item.closedAt, bars);
+          return time
+            ? [{
+                time,
+                position: 'aboveBar' as const,
+                color: item.pnL >= 0 ? '#00c853' : '#ff3d57',
+                shape: 'arrowDown' as const,
+                text: 'EXIT',
+              }]
+            : [];
+        }),
+      ...patternMarks(this.patternOverlay(), bars),
+    ]);
     this.markers?.setMarkers(markers);
     const overlay = this.patternOverlay();
     if (this.neckline) {
@@ -179,9 +222,9 @@ export class TradingChartComponent implements OnDestroy {
         this.neckline.setData([]);
       }
     }
-    markers.sort((a, b) => Number(a.time) - Number(b.time));
-    this.markers?.setMarkers(markers);
-    if (bars.length) {
+    const fitKey = bars.length ? `${this.symbol()}|${bars[0].time}|${this.bars().length}` : '';
+    if (bars.length && fitKey !== this.fitKey) {
+      this.fitKey = fitKey;
       this.chart.timeScale().fitContent();
     }
   }
@@ -197,17 +240,105 @@ function ema(bars: KlineBarDto[], period: number) {
   });
 }
 
-function patternMarks(overlay: PatternOverlay | null) {
+function withLivePrice(bars: KlineBarDto[], live: number | null): KlineBarDto[] {
+  const price = Number(live);
+  if (!bars.length || !Number.isFinite(price) || price <= 0) {
+    return bars;
+  }
+  const last = bars[bars.length - 1];
+  const step = barStep(bars);
+  const now = Math.floor(Date.now() / 1000);
+  if (now < last.time) {
+    return bars;
+  }
+  if (now < last.time + step) {
+    return [
+      ...bars.slice(0, -1),
+      {
+        ...last,
+        close: price,
+        high: Math.max(Number(last.high), price),
+        low: Math.min(Number(last.low), price),
+      },
+    ];
+  }
+  const aligned = Math.floor(now / step) * step;
+  const time = aligned > last.time ? aligned : last.time + step;
+  return [
+    ...bars,
+    {
+      time,
+      open: Number(last.close),
+      high: Math.max(Number(last.close), price),
+      low: Math.min(Number(last.close), price),
+      close: price,
+      volume: Number(last.volume),
+    },
+  ];
+}
+
+function barStep(bars: KlineBarDto[]): number {
+  if (bars.length < 2) {
+    return 60;
+  }
+  return Math.max(1, bars[bars.length - 1].time - bars[bars.length - 2].time);
+}
+
+function snapToBar(raw: string | null | undefined, bars: KlineBarDto[]): UTCTimestamp | null {
+  if (!raw || !bars.length) {
+    return null;
+  }
+  const unix = Math.floor(Date.parse(raw) / 1000);
+  if (!Number.isFinite(unix)) {
+    return null;
+  }
+  const first = bars[0].time;
+  const last = bars[bars.length - 1].time;
+  const step = barStep(bars);
+  if (unix < first || unix >= last + step) {
+    return null;
+  }
+  let lo = 0;
+  let hi = bars.length - 1;
+  let match = first;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (bars[mid].time <= unix) {
+      match = bars[mid].time;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return match as UTCTimestamp;
+}
+
+function collapseMarkers(markers: ChartMarker[]): ChartMarker[] {
+  const seen = new Set<string>();
+  const next: ChartMarker[] = [];
+  for (const marker of [...markers].sort((a, b) => Number(a.time) - Number(b.time))) {
+    const key = `${marker.time}|${marker.text}`;
+    if (seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    next.push(marker);
+  }
+  return next;
+}
+
+function patternMarks(overlay: PatternOverlay | null, bars: KlineBarDto[]): ChartMarker[] {
   if (!overlay) {
     return [];
   }
-  const marks: { time: UTCTimestamp; position: 'aboveBar' | 'belowBar'; color: string; shape: 'circle' | 'arrowUp' | 'arrowDown'; text: string }[] = [];
+  const marks: ChartMarker[] = [];
   const push = (raw: string | null | undefined, text: string, color: string) => {
-    if (!raw || !Number.isFinite(Date.parse(raw))) {
+    const time = snapToBar(raw, bars);
+    if (!time) {
       return;
     }
     marks.push({
-      time: Math.floor(new Date(raw).getTime() / 1000) as UTCTimestamp,
+      time,
       position: 'belowBar',
       color,
       shape: 'circle',

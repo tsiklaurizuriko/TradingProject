@@ -24,7 +24,7 @@ public sealed partial class UnexplainedPumpWorker
     private async Task RememberPnlAsync(IExchangeConnector connector, PumpBook book, DateTimeOffset now, CancellationToken cancellationToken)
     {
         var symbols = book.Tickets
-            .Where(ticket => ticket.Closed && (ticket.RealizedPnl is null || ticket.ClosedAt is null) && !string.IsNullOrWhiteSpace(ticket.Symbol))
+            .Where(ticket => ticket.Closed && !ticket.AddPending && (ticket.RealizedPnl is null || ticket.ClosedAt is null) && !string.IsNullOrWhiteSpace(ticket.Symbol))
             .Select(ticket => ticket.Symbol)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(4)
@@ -44,7 +44,7 @@ public sealed partial class UnexplainedPumpWorker
             for (var index = 0; index < tickets.Count; index++)
             {
                 var ticket = tickets[index];
-                if (!ticket.Closed || (ticket.RealizedPnl is not null && ticket.ClosedAt is not null))
+                if (!ticket.Closed || ticket.AddPending || (ticket.RealizedPnl is not null && ticket.ClosedAt is not null))
                 {
                     continue;
                 }
@@ -104,7 +104,7 @@ public sealed partial class UnexplainedPumpWorker
                     {
                         Coin = ticket.Symbol,
                         Side = "Short",
-                        Entry = ticket.Entry,
+                        Entry = ticket.AverageEntry > 0m ? ticket.AverageEntry : ticket.Entry,
                         PumpHigh = ticket.PumpHigh,
                         Mark = live?.MarkPrice,
                         OpenedAt = ticket.EnteredAt,

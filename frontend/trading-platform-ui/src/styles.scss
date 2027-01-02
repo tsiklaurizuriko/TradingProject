@@ -667,16 +667,16 @@ app-trading-page {
 
 .trading-stack .chart-panel {
   flex: 1 1 auto;
-  height: min(58vh, 680px);
+  height: min(56vh, 640px);
   min-height: 420px;
 }
 
 .trading-stack .trading-watch,
 .trading-stack app-market-watchlist {
   display: block;
-  height: 340px;
-  max-height: min(42vh, 420px);
-  min-height: 220px;
+  height: 380px;
+  max-height: min(46vh, 460px);
+  min-height: 260px;
   flex: 0 0 auto;
 }
 
@@ -693,12 +693,26 @@ app-trading-page {
 }
 
 .chart-head {
-  height: 52px;
+  min-height: 52px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   flex-shrink: 0;
+  padding: 8px 0;
+}
+
+.chart-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.chart-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .chart-id strong { display: block; font-size: 14px; line-height: 1.1; }
@@ -732,9 +746,22 @@ app-trading-page {
   padding: 4px 8px;
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.tf-group button:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  transform: translateY(-1px);
 }
 
 .tf-group button.is-on {
+  background: var(--accent);
+  color: #fff;
+}
+
+.tf-group button.is-on:hover {
   background: var(--accent);
   color: #fff;
 }
@@ -745,12 +772,25 @@ app-trading-page {
   display: grid;
   grid-template-columns: 1.1fr 0.9fr 0.7fr 0.7fr;
   gap: 8px;
-  height: 40px;
-  padding: 0 4px;
+  min-height: 40px;
+  padding: 4px;
   border-bottom: 1px solid var(--border);
   align-items: center;
   font-size: 12px;
   cursor: pointer;
+}
+
+app-market-watchlist .watch-row {
+  grid-template-columns: 1.1fr 0.9fr 0.7fr 0.7fr auto;
+}
+
+app-market-watchlist .watch-row.is-signal {
+  grid-template-columns: 1.15fr 0.65fr 0.7fr 0.85fr minmax(0, 1.5fr);
+}
+
+app-market-watchlist .watch-row.is-signal .num,
+app-market-watchlist .watch-head.is-signal .sort-th.num {
+  padding-right: 10px;
 }
 
 .watch-row:hover, .watch-row.is-on { background: var(--bg-hover); }
@@ -773,9 +813,19 @@ app-trading-page {
   padding: 5px 10px;
   font-size: 12px;
   font-weight: 600;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.12s ease;
+}
+
+.tabs button:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+  transform: translateY(-1px);
 }
 
 .tabs button.is-on { background: var(--bg-elevated); color: var(--text-primary); }
+
+.badge-exit { background: var(--warning-soft); color: #ffd58a; }
 
 .btn {
   display: inline-flex;
@@ -794,6 +844,20 @@ app-trading-page {
   white-space: nowrap;
   overflow: visible;
   flex: 0 0 auto;
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease, box-shadow 0.12s ease;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.08);
+  box-shadow: 0 4px 10px rgba(0, 0, 0, 0.28);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+  filter: brightness(0.96);
+  box-shadow: none;
 }
 
 .btn.secondary { background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text-primary); }

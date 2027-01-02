@@ -130,9 +130,6 @@
 .dash-pnl { grid-column: span 4; min-height: 260px; }
 .dash-risk { grid-column: span 4; min-height: 260px; }
 
-.dash-chart { grid-column: span 8; height: 360px; }
-.dash-watch { grid-column: span 4; height: 360px; }
-
 @media (max-width: 1360px) {
   .dash-money { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .dash-desks { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -140,11 +137,10 @@
 
 @media (max-width: 1199px) {
   .dash-money { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .dash-account, .dash-pnl, .dash-risk, .dash-chart, .dash-watch { grid-column: span 12; }
+  .dash-account, .dash-pnl, .dash-risk { grid-column: span 12; }
 }
 
 @media (max-width: 699px) {
   .dash-money, .dash-desks { grid-template-columns: 1fr; }
   .dash-section { align-items: flex-start; flex-direction: column; }
-  .dash-chart, .dash-watch { height: 320px; }
 }

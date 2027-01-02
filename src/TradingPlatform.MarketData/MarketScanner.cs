@@ -7,6 +7,13 @@ namespace TradingPlatform.MarketData;
 
 public sealed class MarketScanner : IMarketScanner
 {
+    /// <summary>
+    /// A desk polls every minute and acts on the 24-hour high and last price, so a scan and the ticker under it are
+    /// together under a minute old. One scan costs 55 of the 1800 weight a minute.
+    /// </summary>
+    private static readonly TimeSpan ScanAge = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan TickerAge = TimeSpan.FromSeconds(15);
+
     private readonly IPublicMarketDataClient _market;
     private readonly IFuturesUniverseCatalog _catalog;
     private readonly ScannerOptions _scannerOptions;
@@ -49,7 +56,7 @@ public sealed class MarketScanner : IMarketScanner
             IReadOnlyList<RankedUsdtSpotSymbol> stats;
             try
             {
-                stats = await _market.GetUsdtUniverseAsync(cancellationToken);
+                stats = await _market.GetUsdtUniverseAsync(TickerAge, cancellationToken);
             }
             catch (Exception ex)
             {
@@ -129,7 +136,7 @@ public sealed class MarketScanner : IMarketScanner
             }
 
             _current = MarketScanScoring.Rank(raw, _scannerOptions.Weights);
-            _cacheUntil = DateTimeOffset.UtcNow.AddMinutes(1);
+            _cacheUntil = DateTimeOffset.UtcNow + ScanAge;
             _logger.LogInformation(
                 "Scanned {Count} discovered USDT perpetuals. Eligibility is applied separately; scan rank is not a trade list.",
                 _current.Count);

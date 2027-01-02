@@ -38,13 +38,15 @@ export class Shell {
       label: 'Home',
       items: [
         { path: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
+        { path: '/positions', label: 'Positions', icon: 'positions' },
         { path: '/bots', label: 'Bots', icon: 'bot' },
+        { path: '/trading', label: 'Trading', icon: 'candles' },
+        { path: '/performance', label: 'Performance', icon: 'chart' },
       ],
     },
     {
       label: 'Markets',
       items: [
-        { path: '/trading', label: 'Trading', icon: 'candles' },
         { path: '/scanner', label: 'Market Scanner', icon: 'scan' },
         { path: '/watchlist', label: 'Watchlist', icon: 'star' },
       ],
@@ -61,8 +63,6 @@ export class Shell {
       label: 'Account',
       items: [
         { path: '/portfolio', label: 'Portfolio', icon: 'pie' },
-        { path: '/performance', label: 'Performance', icon: 'chart' },
-        { path: '/positions', label: 'Positions', icon: 'positions' },
         { path: '/orders', label: 'Orders', icon: 'orders' },
         { path: '/fills', label: 'Trade History', icon: 'trades' },
         { path: '/trades', label: 'Position History', icon: 'chart' },

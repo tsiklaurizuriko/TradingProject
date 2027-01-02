@@ -199,7 +199,7 @@ public static class ExternalBookCash
                     closed,
                     pnl,
                     ticket.Quantity,
-                    ticket.Entry);
+                    ticket.AverageEntry > 0m ? ticket.AverageEntry : ticket.Entry);
             }
         }
     }
@@ -269,6 +269,9 @@ public static class ExternalBookCash
     {
         public string Symbol { get; set; } = string.Empty;
         public decimal Entry { get; set; }
+
+        /// <summary>Entry of the whole short after an add. Zero when there was none.</summary>
+        public decimal AverageEntry { get; set; }
         public decimal Quantity { get; set; }
         public DateTimeOffset? EnteredAt { get; set; }
         public bool Closed { get; set; }

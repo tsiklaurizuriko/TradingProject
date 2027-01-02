@@ -21,7 +21,7 @@ namespace TradingPlatform.Bots;
 
 /// <summary>
 /// Scans USD-M perps for a 150% rise in the last 24 hours. Coins listed under 14 days ago are skipped. The headline batch goes to the model once.
-/// No real cause, and price 30% to 60% off that high, is a short. The short follows the low, closes when the drop turns up,
+/// No real cause, and price 30% to 60% off that high, is a short. The short follows the low, is sold once more at half size 25% under the entry, closes when the drop turns up,
 /// and is closed after 48 hours either way. After a win the coin waits until that rise falls back under the pump line;
 /// after a loss it may be shorted again in the same pump. A stop in the first 15 minutes, with no move in favor, leaves the high open for one more short.
 /// </summary>
@@ -164,7 +164,7 @@ public sealed partial class UnexplainedPumpWorker : BackgroundService
             if (connector is not null)
             {
                 account = await FreshAccountAsync(scope.ServiceProvider, now, cancellationToken);
-                await ManageExitsAsync(connector, account, book, pump, now, cancellationToken);
+                await ManageExitsAsync(scope.ServiceProvider, connector, account, book, pump, now, cancellationToken);
                 await RememberPnlAsync(connector, book, now, cancellationToken);
                 await SaveAsync(StatePath(root), book, cancellationToken);
             }

@@ -13,7 +13,9 @@ import { ListQuery } from './list-query';
       (click)="query().toggle(column())"
     >
       <ng-content />
-      <span class="sort-ind">{{ query().dir() === 'desc' && on() ? '▼' : '▲' }}</span>
+      @if (on()) {
+        <span class="sort-ind">{{ query().dir() === 'desc' ? '▼' : '▲' }}</span>
+      }
     </button>
   `,
   styles: [`

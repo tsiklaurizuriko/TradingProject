@@ -45,7 +45,7 @@ public sealed partial class UnexplainedPumpWorker
 
         var now = DateTimeOffset.UtcNow;
         var account = await FreshAccountAsync(scope.ServiceProvider, now, cancellationToken);
-        await ManageExitsAsync(connector, account, book, pump, now, cancellationToken);
+        await ManageExitsAsync(scope.ServiceProvider, connector, account, book, pump, now, cancellationToken);
         await RememberPnlAsync(connector, book, now, cancellationToken);
         await SaveAsync(StatePath(root), book, cancellationToken);
         await PublishAsync(root, book, account, [], await ScanningAsync(pump, cancellationToken, scope.ServiceProvider), now, cancellationToken);
@@ -53,6 +53,7 @@ public sealed partial class UnexplainedPumpWorker
     }
 
     private async Task ManageExitsAsync(
+        IServiceProvider services,
         IExchangeConnector connector,
         LiveAccountSnapshot account,
         PumpBook book,
@@ -61,11 +62,12 @@ public sealed partial class UnexplainedPumpWorker
         CancellationToken cancellationToken)
     {
         await SettlePendingAsync(connector, book, now, cancellationToken);
+        await SettleAddsAsync(connector, book, now, cancellationToken);
         foreach (var ticket in book.Tickets.Where(item => !item.Closed && !item.Pending))
         {
             try
             {
-                await ManageExitAsync(connector, account, ticket, pump, now, cancellationToken);
+                await ManageExitAsync(services, connector, account, book, ticket, pump, now, cancellationToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -132,8 +134,10 @@ public sealed partial class UnexplainedPumpWorker
     }
 
     private async Task ManageExitAsync(
+        IServiceProvider services,
         IExchangeConnector connector,
         LiveAccountSnapshot account,
+        PumpBook book,
         PumpTicket ticket,
         UnexplainedPumpOptions pump,
         DateTimeOffset now,
@@ -145,8 +149,7 @@ public sealed partial class UnexplainedPumpWorker
             .Where(order => order.Symbol.Equals(ticket.Symbol, StringComparison.OrdinalIgnoreCase))
             .Select(order => order.ClientOrderId)
             .ToList();
-        if (position is not null
-            && !DeskOwnership.Owns(ticket.ClientOrderId, "Short", ticket.Quantity, ticket.Entry, position.Side, position.Quantity, position.EntryPrice, orders))
+        if (position is not null && !OwnsPosition(ticket, position, account, orders))
         {
             position = null;
         }
@@ -220,6 +223,14 @@ public sealed partial class UnexplainedPumpWorker
                 passed = UnexplainedPumpShort.TurnedUp;
             }
         }
+        else if (!follow.Following && ticket.AddedAt is not null && ticket.RestingStop > ticket.DisasterStop)
+        {
+            // The add is in but the exchange stop has not come down to the first entry yet.
+            if (mark >= ticket.DisasterStop || await RestFollowStopAsync(connector, ticket, ticket.DisasterStop, mark, cancellationToken))
+            {
+                passed = UnexplainedPumpShort.StopPassed;
+            }
+        }
         else if (!follow.Following && ticket.RestingStop <= 0m && ticket.DisasterStop > mark)
         {
             try
@@ -263,6 +274,7 @@ public sealed partial class UnexplainedPumpWorker
 
         if (bounce is null && !throughHigh && !expired)
         {
+            await ConsiderAddAsync(services, connector, account, book, ticket, position, pump, now, cancellationToken);
             return;
         }
 
@@ -283,16 +295,19 @@ public sealed partial class UnexplainedPumpWorker
         ticket.CloseAttempts++;
         var clientId = ticket.ClientOrderId + (bounce is not null ? "-bn" : throughHigh ? "-hi" : "-tm")
             + (ticket.CloseAttempts > 1 ? ticket.CloseAttempts.ToString(CultureInfo.InvariantCulture) : string.Empty);
+
+        // An account read from before the add still shows the first size. Closing only that would leave the add open.
+        var quantity = BeforeAdd(ticket, account) ? Math.Max(position.Quantity, ticket.Quantity) : position.Quantity;
         var closed = await connector.PlaceOrderAsync(
-            DeskOrders.ReduceOnlyMarket(clientId, ticket.Symbol, OrderSide.Buy, position.Quantity),
+            DeskOrders.ReduceOnlyMarket(clientId, ticket.Symbol, OrderSide.Buy, quantity),
             cancellationToken);
-        if (closed.FilledQuantity < position.Quantity)
+        if (closed.FilledQuantity < quantity || ticket.AddPending)
         {
             _logger.LogWarning(
                 "UnexplainedPump {Symbol} close filled {Filled} of {Quantity}. The short stays tracked and is closed again on the next check.",
                 ticket.Symbol,
                 closed.FilledQuantity,
-                position.Quantity);
+                quantity);
             return;
         }
 

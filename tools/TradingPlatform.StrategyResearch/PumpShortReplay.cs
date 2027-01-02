@@ -48,13 +48,16 @@ internal static class PumpShortReplay
         public string Reason = string.Empty;
         public decimal Net;
         public decimal Funding;
+        public decimal AddQuantity;
+        public decimal AddPrice;
+        public long AddedAt;
         public bool Cooled;
         public bool WickRetry;
         public bool FollowsWick;
         public bool LossReentry;
     }
 
-    /// <summary>One set of rules for the sweep. The live defaults are 150%, 6.5% and 3 loss re-entries.</summary>
+    /// <summary>One set of rules for the sweep. The live defaults are 150%, 6.5% and 1 loss re-entry.</summary>
     /// <summary>
     /// <paramref name="LossPauseMinutes"/> keeps the coin closed this long after a losing short.
     /// <paramref name="MinListedDays"/> skips coins whose first bar is newer than this.
@@ -327,7 +330,7 @@ internal static class PumpShortReplay
     }
 
     /// <summary>
-    /// "single" changes one live setting at a time. "pause" tries a wait after a losing short, a minimum coin age,
+    /// "add" compares the add to a winner with none, other levels and a full size. "single" changes one live setting at a time. "pause" tries a wait after a losing short, a minimum coin age,
     /// and their mix with a higher turnover floor and a deeper entry. All at <paramref name="rise"/>.
     /// </summary>
     private static List<Variant> TuneVariants(decimal rise, string set)
@@ -341,6 +344,15 @@ internal static class PumpShortReplay
         }
 
         Add("live");
+        if (set == "add")
+        {
+            Add("no add", o => o.AddAfterPercent = 0m);
+            Add("add at 20%", o => o.AddAfterPercent = 20m);
+            Add("add at 30%", o => o.AddAfterPercent = 30m);
+            Add("add full size", o => o.AddShare = 1m);
+            return result;
+        }
+
         if (set == "pause")
         {
             foreach (var minutes in new[] { 15, 30, 60, 120, 240 })
@@ -850,8 +862,18 @@ internal static class PumpShortReplay
         {
             var through = Math.Max(ticket.RestingStop, bar.O);
             ticket.Exit = through * (1m + SlippagePercent / 100m);
-            ticket.Reason = ticket.RestingStop < ticket.DisasterStop ? UnexplainedPumpShort.TurnedUp : "Disaster stop.";
+            ticket.Reason = ticket.RestingStop < ticket.DisasterStop ? UnexplainedPumpShort.TurnedUp
+                : ticket.AddQuantity > 0m ? "Stop at the entry after the add." : "Disaster stop.";
             return true;
+        }
+
+        if (ticket.AddQuantity <= 0m && UnexplainedPumpShort.AddDue(ticket.Entry, bar.C, options.AddAfterPercent))
+        {
+            ticket.AddPrice = bar.C * (1m - SlippagePercent / 100m);
+            ticket.AddQuantity = UnexplainedPumpShort.AddQuantity(ticket.Entry, ticket.Quantity, ticket.AddPrice, options.AddShare, 0m, 0m, 0m);
+            ticket.AddedAt = closeAt;
+            ticket.DisasterStop = Math.Min(ticket.DisasterStop, ticket.Entry);
+            ticket.RestingStop = Math.Min(ticket.RestingStop, ticket.DisasterStop);
         }
 
         if (ticket.BestMark <= 0m || bar.L < ticket.BestMark)
@@ -937,7 +959,9 @@ internal static class PumpShortReplay
     {
         var gross = (ticket.Entry - ticket.Exit) * ticket.Quantity;
         var fees = (ticket.Entry + ticket.Exit) * ticket.Quantity * TakerFeePercent / 100m;
-        return gross - fees;
+        var added = (ticket.AddPrice - ticket.Exit) * ticket.AddQuantity
+            - (ticket.AddPrice + ticket.Exit) * ticket.AddQuantity * TakerFeePercent / 100m;
+        return gross - fees + added;
     }
 
     /// <summary>A short receives a positive funding rate and pays a negative one.</summary>
@@ -969,7 +993,7 @@ internal static class PumpShortReplay
             }
 
             var price = at >= 0 ? bars[at].C : ticket.Entry;
-            total += rate * ticket.Quantity * price;
+            total += rate * (ticket.Quantity + (ticket.AddQuantity > 0m && time > ticket.AddedAt ? ticket.AddQuantity : 0m)) * price;
         }
 
         return total;

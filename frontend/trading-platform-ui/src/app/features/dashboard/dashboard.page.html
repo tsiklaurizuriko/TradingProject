@@ -58,20 +58,6 @@
 
   <header class="dash-section">
     <div>
-      <h2>Open now</h2>
-    </div>
-    <a class="tiny" routerLink="/positions">All positions →</a>
-  </header>
-  <div class="dash-book">
-    <app-ledger-book
-      [positions]="modePositions()"
-      [orders]="trading.workspaceOrders()"
-      [trades]="modeTrades()"
-    />
-  </div>
-
-  <header class="dash-section">
-    <div>
       <h2>Desks</h2>
     </div>
     <a class="tiny" routerLink="/bots">Manage desks →</a>
@@ -94,11 +80,11 @@
           <strong [class]="pnlClass(botResult()?.total)">{{ botResult() ? signedMoney(botResult()!.total) : '—' }}</strong>
         </div>
       </div>
-      <div class="desk-summary-actions" (click)="$event.stopPropagation()">
-        <button class="btn accent sm" type="button" [disabled]="!!busy() || !trading.idleWorkspaceBots().length" (click)="requestStartAll()">
+      <div class="desk-summary-actions">
+        <button class="btn accent sm" type="button" [disabled]="!!busy() || !trading.idleWorkspaceBots().length" (click)="$event.stopPropagation(); requestStartAll()">
           {{ busy() === 'starting' ? 'Starting…' : 'Start all' }}
         </button>
-        <button class="btn danger sm" type="button" [disabled]="!!busy() || !trading.runningWorkspaceBots().length" (click)="stopAll()">
+        <button class="btn danger sm" type="button" [disabled]="!!busy() || !trading.runningWorkspaceBots().length" (click)="$event.stopPropagation(); stopAll()">
           {{ busy() === 'stopping' ? 'Stopping…' : 'Stop all' }}
         </button>
       </div>
@@ -158,6 +144,20 @@
 
   <header class="dash-section">
     <div>
+      <h2>Open now</h2>
+    </div>
+    <a class="tiny" routerLink="/positions">All positions →</a>
+  </header>
+  <div class="dash-book">
+    <app-ledger-book
+      [positions]="modePositions()"
+      [orders]="trading.workspaceOrders()"
+      [trades]="modeTrades()"
+    />
+  </div>
+
+  <header class="dash-section">
+    <div>
       <h2>Risk and results</h2>
     </div>
     <a class="tiny" routerLink="/performance">Full results →</a>
@@ -193,53 +193,6 @@
     } @else {
       <div class="skel" style="height:100%"></div>
     }
-  </div>
-
-  <header class="dash-section">
-    <div>
-      <h2>Market</h2>
-    </div>
-    <a class="tiny" routerLink="/trading">Open trading →</a>
-  </header>
-  <article class="panel panel-fill chart-panel dash-chart">
-    <div class="chart-head">
-      <div class="chart-id">
-        <strong>{{ ui.selectedSymbol() }}</strong>
-        <span class="tiny">{{ displayName() }}</span>
-      </div>
-      <div class="price-line">
-        <strong>{{ price(selectedQuote()?.price) }}</strong>
-        <span [class]="pnlClass(change24h())">{{ change24h() === null ? '—' : pct(change24h()) }}</span>
-      </div>
-      <div class="tf-group" role="group" aria-label="Chart timeframe">
-        @for (tf of timeframes; track tf) {
-          <button type="button" [class.is-on]="ui.timeframe() === tf" (click)="setTimeframe(tf)">{{ tf }}</button>
-        }
-      </div>
-    </div>
-    @if (trading.chartLoading() && trading.klines().length === 0) {
-      <div class="skel" style="flex:1"></div>
-    } @else if (trading.klines().length === 0) {
-      <p class="empty-state">Candles are unavailable. Confirm the API is running and Binance public data is reachable.</p>
-    } @else {
-      <app-trading-chart
-        [bars]="trading.klines()"
-        [positions]="modePositions()"
-        [trades]="modeTrades()"
-        [signals]="trading.workspaceSignals()"
-        [symbol]="ui.selectedSymbol()"
-      />
-    }
-  </article>
-  <div class="dash-watch">
-    <app-market-watchlist
-      [quotes]="trading.markets()"
-      [tickers]="trading.tickers()"
-      [watchlist]="ui.watchlist()"
-      [signalSymbols]="trading.signals().map(s => s.symbol)"
-      [selected]="ui.selectedSymbol()"
-      (select)="selectSymbol($event)"
-    />
   </div>
 </div>
 <app-confirm-modal

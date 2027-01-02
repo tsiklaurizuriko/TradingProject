@@ -337,6 +337,129 @@ public sealed class DeskAuditTests : IDisposable
         _exchange.Stops.Should().BeEmpty();
     }
 
+    // ---- Pump Shorts: the add to a winner ----
+
+    [Fact]
+    public async Task Pump_adds_half_its_size_once_and_moves_the_stop_to_the_first_entry()
+    {
+        WritePump(PumpTicket(ticket => ticket["RestingStop"] = 106.5m));
+        SetWinner(74m);
+        _exchange.Positions.Add(Position(PositionSide.Short, 10m, 100m));
+        _exchange.Orders.Add(Resting("pump-a-sl"));
+        _exchange.OnPlace = request => Fill(request.ClientOrderId, request.Quantity, 74m);
+
+        await RunPumpAsync(() => Added() && DeskPublished(), enabled: true);
+
+        var order = _exchange.Placed.Should().ContainSingle().Subject;
+        order.ClientOrderId.Should().Be("pump-a-add");
+        order.Side.Should().Be(OrderSide.Sell);
+        order.ReduceOnly.Should().BeFalse();
+        order.Quantity.Should().Be(6.756m, "half of the first 1000 USDT at 74");
+        var ticket = Tickets(File.ReadAllText(PumpState)).Single();
+        ticket["Entry"]!.GetValue<decimal>().Should().Be(100m);
+        ticket["Quantity"]!.GetValue<decimal>().Should().Be(16.756m);
+        ticket["AverageEntry"]!.GetValue<decimal>().Should().BeApproximately(89.517m, 0.001m);
+        ticket["RestingStop"]!.GetValue<decimal>().Should().Be(100m);
+        ticket["StopExposed"]!.GetValue<bool>().Should().BeFalse();
+        ticket["Closed"]!.GetValue<bool>().Should().BeFalse();
+        _exchange.Stops.Should().ContainSingle();
+    }
+
+    [Theory]
+    [InlineData(76, true)]
+    [InlineData(74, false)]
+    public async Task Pump_does_not_add_before_the_level_or_while_the_desk_is_off(int price, bool enabled)
+    {
+        WritePump(PumpTicket(ticket => ticket["RestingStop"] = 106.5m));
+        SetWinner(price);
+        _exchange.Positions.Add(Position(PositionSide.Short, 10m, 100m));
+
+        await RunPumpAsync(DeskPublished, enabled);
+
+        _exchange.Placed.Should().BeEmpty();
+        Tickets(File.ReadAllText(PumpState)).Single()["Closed"]!.GetValue<bool>().Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Pump_does_not_add_to_a_short_the_operator_cut_by_hand()
+    {
+        WritePump(PumpTicket(ticket => ticket["RestingStop"] = 106.5m));
+        SetWinner(74m);
+        _exchange.Positions.Add(Position(PositionSide.Short, 4m, 100m));
+
+        await RunPumpAsync(DeskPublished, enabled: true);
+
+        _exchange.Placed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Pump_add_that_Binance_refuses_is_not_tried_again()
+    {
+        WritePump(PumpTicket(ticket => ticket["RestingStop"] = 106.5m));
+        SetWinner(74m);
+        _exchange.Positions.Add(Position(PositionSide.Short, 10m, 100m));
+        _exchange.OnPlace = _ => throw new DomainException(ErrorCodes.OrderRejected, "-2019 margin is insufficient");
+
+        await RunPumpAsync(DeskPublished, enabled: true);
+
+        var ticket = Tickets(File.ReadAllText(PumpState)).Single();
+        ticket["AddRefused"]!.GetValue<bool>().Should().BeTrue();
+        ticket["AddPending"]!.GetValue<bool>().Should().BeFalse();
+        ticket["Quantity"]!.GetValue<decimal>().Should().Be(10m);
+        ticket["RestingStop"]!.GetValue<decimal>().Should().Be(106.5m);
+        _exchange.Placed.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Pump_add_with_an_unknown_result_is_settled_by_its_client_id_and_not_sent_again()
+    {
+        WritePump(PumpTicket(PendingAdd));
+        SetAccount([new LiveOpenPosition(Coin, "Short", 16.756m, 89.52m, 74m, 0m, "Futures")], ["pump-a-sl"]);
+        _exchange.Lookups["pump-a-add"] = OrderLookup.Found(Fill("pump-a-add", 6.756m, 74m));
+
+        await RunPumpAsync(() => Added() && DeskPublished(), enabled: true);
+
+        var ticket = Tickets(File.ReadAllText(PumpState)).Single();
+        ticket["Quantity"]!.GetValue<decimal>().Should().Be(16.756m);
+        ticket["RestingStop"]!.GetValue<decimal>().Should().Be(100m);
+        ticket["Closed"]!.GetValue<bool>().Should().BeFalse();
+        _exchange.Placed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Pump_keeps_its_short_while_the_add_cannot_be_read()
+    {
+        WritePump(PumpTicket(PendingAdd));
+        SetAccount([new LiveOpenPosition(Coin, "Short", 16.756m, 89.6m, 74m, 0m, "Futures")], ["pump-a-sl"]);
+
+        await RunPumpAsync(DeskPublished, enabled: true);
+
+        var ticket = Tickets(File.ReadAllText(PumpState)).Single();
+        ticket["Closed"]!.GetValue<bool>().Should().BeFalse();
+        ticket["AddPending"]!.GetValue<bool>().Should().BeTrue();
+        _exchange.Placed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Pump_closes_the_add_too_when_the_account_read_is_from_before_it()
+    {
+        WritePump(PumpTicket(ticket =>
+        {
+            ticket["Quantity"] = 16.756m;
+            ticket["AverageEntry"] = 89.517m;
+            ticket["AddedAt"] = DateTimeOffset.UtcNow;
+            ticket["DisasterStop"] = 100m;
+            ticket["RestingStop"] = 100m;
+            ticket["EnteredAt"] = DateTimeOffset.UtcNow.AddHours(-49);
+        }));
+        SetWinner(80m);
+        _exchange.OnPlace = request => Fill(request.ClientOrderId, request.Quantity, 80m);
+
+        await RunPumpAsync(() => Tickets(File.ReadAllText(PumpState)).Single()["Closed"]!.GetValue<bool>());
+
+        _exchange.Placed.Should().ContainSingle().Which.Quantity.Should().Be(16.756m);
+    }
+
     // ---- Funding Take ----
 
     [Fact]
@@ -579,7 +702,25 @@ public sealed class DeskAuditTests : IDisposable
             NullLogger<UnexplainedPumpWorker>.Instance);
 
     /// <summary>With new shorts off the worker goes straight to the check of the open ones.</summary>
-    private Task RunPumpAsync(Func<bool> done) => RunAsync(PumpWorker(enabled: false), done);
+    private Task RunPumpAsync(Func<bool> done, bool enabled = false) => RunAsync(PumpWorker(enabled), done);
+
+    private bool Added() => Tickets(File.ReadAllText(PumpState)).Single()["AddedAt"] is not null;
+
+    private static void PendingAdd(JsonObject ticket)
+    {
+        ticket["RestingStop"] = 106.5m;
+        ticket["AddPending"] = true;
+        ticket["AddQuantity"] = 6.756m;
+        ticket["AddPrice"] = 74m;
+        ticket["AddSentAt"] = DateTimeOffset.UtcNow.AddMinutes(-1);
+    }
+
+    /// <summary>The short from 100 with the coin now at <paramref name="price"/>, on the account and as the last price.</summary>
+    private void SetWinner(decimal price)
+    {
+        _market.GetLastPriceAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(price);
+        SetAccount([new LiveOpenPosition(Coin, "Short", 10m, 100m, price, 0m, "Futures", 9m)], ["pump-a-sl"]);
+    }
 
     private async Task SubmitPumpAsync(DateTimeOffset? cycleStart = null)
     {

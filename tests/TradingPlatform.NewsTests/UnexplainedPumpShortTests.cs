@@ -486,15 +486,14 @@ public sealed class UnexplainedPumpShortTests
     }
 
     [Fact]
-    public void A_loss_is_shorted_again_in_the_same_pump_three_times()
+    public void A_loss_is_shorted_again_in_the_same_pump_once()
     {
         UnexplainedPumpShort.LossReentry(cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0).Should().BeTrue();
         UnexplainedPumpShort.ReentryBlock(false, 0.00745m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0)
             .Should().BeNull();
-        UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 2)
-            .Should().BeNull();
-        UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 3)
-            .Should().Be("This pump already lost 4 shorts. It waits for the rise to cool.");
+        UnexplainedPumpShort.LossReentry(cooled: false, wickRetryOpen: false, lost: true, lossReentries: 1).Should().BeFalse();
+        UnexplainedPumpShort.ReentryBlock(false, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 1)
+            .Should().Be("This pump already lost 2 shorts. It waits for the rise to cool.");
         UnexplainedPumpShort.ReentryBlock(false, 0.014888m, 0.011798m, cooled: false, wickRetryOpen: false, lost: false, lossReentries: 0)
             .Should().Be("This pump is still running.");
         UnexplainedPumpShort.ReentryBlock(true, 0.012255m, 0.00745m, cooled: false, wickRetryOpen: false, lost: true, lossReentries: 0)
@@ -577,6 +576,30 @@ public sealed class UnexplainedPumpShortTests
         }
 
         return bars;
+    }
+
+    [Fact]
+    public void The_add_is_half_the_first_usdt_size_from_25_percent_under_the_entry()
+    {
+        UnexplainedPumpShort.AddDue(100m, 75.01m, 25m).Should().BeFalse();
+        UnexplainedPumpShort.AddDue(100m, 75m, 25m).Should().BeTrue();
+        UnexplainedPumpShort.AddDue(100m, 50m, 0m).Should().BeFalse("zero turns it off");
+
+        UnexplainedPumpShort.AddQuantity(100m, 10m, 75m, 0.5m, 0.1m, 0.1m, 5m).Should().Be(6.6m);
+        UnexplainedPumpShort.AddQuantity(100m, 10m, 75m, 0.5m, 0.1m, 10m, 5m).Should().Be(0m, "under the minimum quantity");
+        UnexplainedPumpShort.AddQuantity(100m, 0.1m, 75m, 0.5m, 0.01m, 0.01m, 5.1m).Should().Be(0m, "under the minimum notional");
+        UnexplainedPumpShort.AverageEntry(100m, 10m, 75m, 10m).Should().Be(87.5m);
+    }
+
+    [Fact]
+    public void Liquidation_after_the_add_matches_the_isolated_formula()
+    {
+        // Wallet 1000/9 on 10 coins from 100, then 500/9 more on 6.25 coins from 80. Maintenance 2%.
+        var before = (10m * 100m + 1000m / 9m) / (10m * 1.02m);
+        var after = (1000m + 500m + 1500m / 9m) / (16.25m * 1.02m);
+
+        UnexplainedPumpShort.LiquidationAfterAdd(before, 10m, 80m, 6.25m, 9m, 0.02m).Should().BeApproximately(after, 0.0001m);
+        UnexplainedPumpShort.LiquidationAfterAdd(0m, 10m, 80m, 6.25m, 9m, 0.02m).Should().Be(0m);
     }
 
     private static UnexplainedPumpDecision Decide(PumpMove? move, bool stalled, PumpNewsVerdict news) =>

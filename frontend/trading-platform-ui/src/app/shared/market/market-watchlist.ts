@@ -1,7 +1,8 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { RouterLink } from '@angular/router';
-import { MarketQuoteDto, TickerDto, compact, pct, pnlClass, price } from '../../core/trading/trading.models';
-import { ListQuery } from '../lists/list-query';
+import { MarketQuoteDto, SignalDto, TickerDto, compact, formatTime, pct, pnlClass, price, signalLabel } from '../../core/trading/trading.models';
+import { UiStateService } from '../../core/ui/ui-state.service';
+import { ListQuery, timeValue } from '../lists/list-query';
 import { SortBtnComponent } from '../lists/list-tools';
 
 @Component({
@@ -20,24 +21,57 @@ import { SortBtnComponent } from '../lists/list-tools';
           <button type="button" [class.is-on]="tab() === 'signals'" (click)="tab.set('signals')">Signals</button>
         </div>
       </div>
-      <div class="watch-row watch-head">
-        <app-sort-btn column="symbol" [query]="list">Coin</app-sort-btn>
-        <app-sort-btn column="price" [query]="list" align="end">Price</app-sort-btn>
-        <app-sort-btn column="change" [query]="list" align="end">24h</app-sort-btn>
-        <app-sort-btn column="volume" [query]="list" align="end">Volume</app-sort-btn>
-      </div>
-      <div class="table-scroll">
-        @for (row of visible(); track row.symbol) {
-          <div class="watch-row" [class.is-on]="row.symbol === selected()" (click)="select.emit(row.symbol)">
-            <span><strong>{{ row.symbol.replace('USDT', '') }}</strong></span>
-            <span class="num">{{ price(row.price) }}</span>
-            <span class="num" [class]="pnlClass(row.changePercent24h)">{{ pct(row.changePercent24h) }}</span>
-            <span class="num">{{ compact(row.quoteVolume) }}</span>
-          </div>
-        } @empty {
-          <p class="empty-state">No market data yet.</p>
-        }
-      </div>
+      @if (tab() === 'signals') {
+        <div class="watch-row watch-head is-signal">
+          <app-sort-btn column="time" [query]="signalList">Time</app-sort-btn>
+          <app-sort-btn column="symbol" [query]="signalList">Coin</app-sort-btn>
+          <app-sort-btn column="type" [query]="signalList">Signal</app-sort-btn>
+          <app-sort-btn column="price" [query]="signalList" align="end">Price</app-sort-btn>
+          <app-sort-btn column="reason" [query]="signalList">Reason</app-sort-btn>
+        </div>
+        <div class="table-scroll">
+          @for (row of visibleSignals(); track row.id) {
+            <div class="watch-row is-signal" [class.is-on]="row.symbol === selected()" (click)="select.emit(row.symbol)">
+              <span>{{ formatTime(row.timestamp) }}</span>
+              <span><strong>{{ coinName(row.symbol) }}</strong></span>
+              <span>
+                <span class="badge" [class.badge-long]="signalLabel(row.signalType) === 'LONG'" [class.badge-short]="signalLabel(row.signalType) === 'SHORT'" [class.badge-exit]="signalLabel(row.signalType) === 'EXIT'">
+                  {{ signalLabel(row.signalType) }}
+                </span>
+              </span>
+              <span class="num">{{ price(row.price) }}</span>
+              <span class="tiny reason" [title]="row.reason">{{ row.reason || '—' }}</span>
+            </div>
+          } @empty {
+            <p class="empty-state">No signals yet.</p>
+          }
+        </div>
+      } @else {
+        <div class="watch-row watch-head">
+          <app-sort-btn column="symbol" [query]="list">Coin</app-sort-btn>
+          <app-sort-btn column="price" [query]="list" align="end">Price</app-sort-btn>
+          <app-sort-btn column="change" [query]="list" align="end">24h</app-sort-btn>
+          <app-sort-btn column="volume" [query]="list" align="end">Volume</app-sort-btn>
+          <span></span>
+        </div>
+        <div class="table-scroll">
+          @for (row of visible(); track row.symbol) {
+            <div class="watch-row" [class.is-on]="row.symbol === selected()" (click)="select.emit(row.symbol)">
+              <span><strong>{{ coinName(row.symbol) }}</strong></span>
+              <span class="num">{{ price(row.price) }}</span>
+              <span class="num" [class]="pnlClass(row.changePercent24h)">{{ pct(row.changePercent24h) }}</span>
+              <span class="num">{{ compact(row.quoteVolume) }}</span>
+              <span class="watch-actions">
+                <button class="btn sm ghost" type="button" (click)="$event.stopPropagation(); ui.toggleWatch(row.symbol)">
+                  {{ watched(row.symbol) ? 'Watched' : 'Watch' }}
+                </button>
+              </span>
+            </div>
+          } @empty {
+            <p class="empty-state">{{ emptyCoins() }}</p>
+          }
+        </div>
+      }
     </section>
   `,
   styles: [`
@@ -45,21 +79,28 @@ import { SortBtnComponent } from '../lists/list-tools';
     .watch-head-wrap { flex-shrink:0; display:flex; flex-direction:column; justify-content:center; gap:6px; padding-bottom:8px; }
     .tabs { align-self: stretch; }
     .table-scroll { flex:1; min-height:0; overflow:auto; }
+    .reason { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .watch-actions { display:flex; justify-content:flex-end; }
+    .watch-actions .btn { height:28px; padding:0 8px; }
   `],
 })
 export class MarketWatchlistComponent {
   readonly quotes = input<MarketQuoteDto[]>([]);
   readonly tickers = input<TickerDto[]>([]);
   readonly watchlist = input<string[]>([]);
-  readonly signalSymbols = input<string[]>([]);
+  readonly signals = input<SignalDto[]>([]);
   readonly selected = input('BTCUSDT');
   readonly select = output<string>();
   readonly tab = signal<'top' | 'watch' | 'signals'>('top');
   readonly list = new ListQuery();
+  readonly signalList = new ListQuery();
+  readonly ui = inject(UiStateService);
   readonly price = price;
   readonly pct = pct;
   readonly compact = compact;
   readonly pnlClass = pnlClass;
+  readonly formatTime = formatTime;
+  readonly signalLabel = signalLabel;
 
   readonly merged = computed(() => {
     const bySymbol = new Map(this.quotes().map((item) => [item.symbol, { ...item }]));
@@ -90,9 +131,6 @@ export class MarketWatchlistComponent {
     if (this.tab() === 'watch') {
       return rows.filter((row) => this.watchlist().includes(row.symbol));
     }
-    if (this.tab() === 'signals') {
-      return rows.filter((row) => this.signalSymbols().includes(row.symbol));
-    }
     return rows.slice(0, 30);
   });
 
@@ -108,4 +146,33 @@ export class MarketWatchlistComponent {
       },
     ),
   );
+
+  readonly visibleSignals = computed(() =>
+    this.signalList.apply(
+      [...this.signals()].sort((a, b) => timeValue(b.timestamp) - timeValue(a.timestamp)),
+      (row) => [row.symbol, row.signalType, row.reason, signalLabel(row.signalType)],
+      {
+        time: (row) => timeValue(row.timestamp),
+        symbol: (row) => row.symbol,
+        type: (row) => signalLabel(row.signalType),
+        price: (row) => row.price,
+        reason: (row) => row.reason,
+      },
+    ),
+  );
+
+  coinName(symbol: string): string {
+    return symbol.replace(/USDT$/i, '');
+  }
+
+  watched(symbol: string): boolean {
+    return this.watchlist().includes(symbol);
+  }
+
+  emptyCoins(): string {
+    if (this.tab() === 'watch') {
+      return this.watchlist().length ? 'Watched coins are not in the market list yet.' : 'No coins on the watchlist yet. Use Watch on Ranked.';
+    }
+    return this.quotes().length || this.tickers().length ? 'No coins in this list.' : 'No market data yet.';
+  }
 }

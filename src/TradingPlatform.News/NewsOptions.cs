@@ -296,6 +296,15 @@ public sealed class UnexplainedPumpOptions
     /// <summary>A drop this far under the entry counts as started. 15 means 15%.</summary>
     public decimal DumpStartedPercent { get; set; } = 15m;
 
+    /// <summary>
+    /// Once price is this far under the entry the short is sold once more and the stop moves to the entry. 25 means 25%, 0 turns it off.
+    /// Over two years it earned about a quarter more in both years, nearly all of it from the largest drops.
+    /// </summary>
+    public decimal AddAfterPercent { get; set; } = 25m;
+
+    /// <summary>Size of that add as a share of the first order's USDT size. 0.5 means half.</summary>
+    public decimal AddShare { get; set; } = 0.5m;
+
     /// <summary>The short is closed at the market this long after entry, wherever price is.</summary>
     public int MaxHoldHours { get; set; } = 48;
 

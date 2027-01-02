@@ -68,7 +68,7 @@ public sealed class TradingQueryService : ITradingQueryService
             t => t.CorrelationId,
             t => FeeBook.FromStored(t.FeeStatus, t.Fees, t.FeeAsset).DisplayAmount ?? 0m);
         var trades = tradeRows.Select(MapTrade).ToList();
-        var signals = (await _store.GetRecentSignalsAsync(20, cancellationToken))
+        var signals = (await _store.GetRecentSignalsAsync(200, cancellationToken))
             .Select(s => new SignalDto(s.Id, s.BotId, s.Symbol, s.SignalType.ToString(), s.Price, s.Reason, s.Timestamp))
             .ToList();
 

@@ -55,7 +55,12 @@ public interface IPublicMarketDataClient
     /// <summary>One ticker/price call for every symbol. Weight 2, not one request per coin.</summary>
     Task<IReadOnlyDictionary<string, decimal>> GetLastPricesAsync(CancellationToken cancellationToken = default);
 
+    /// <summary>Contracts with their 24-hour figures, up to five minutes old. Enough for filters and rounding.</summary>
     Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>The same list with 24-hour figures no older than <paramref name="maxAge"/>, for scans that act on the current price.</summary>
+    Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(TimeSpan maxAge, CancellationToken cancellationToken = default) =>
+        GetUsdtUniverseAsync(cancellationToken);
 
     Task<IReadOnlyList<DiscoveredFuturesContract>> DiscoverUsdtPerpetualsAsync(CancellationToken cancellationToken = default);
 

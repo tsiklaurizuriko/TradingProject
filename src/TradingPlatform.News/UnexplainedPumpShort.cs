@@ -62,6 +62,7 @@ public readonly record struct DumpBreak(bool Confirmed, decimal BreakHigh, strin
 /// are 30% to 60% off that high; nearer the high most pumps print a new high first. The follow stop then uses the low
 /// of the last closed 15-minute bar until the drop is 20% under the entry, and the last closed 5-minute bar after that.
 /// Profit is taken when price turns up through that trail, and the short is closed after 48 hours either way.
+/// At 25% under the entry the short is sold once more at half its first size, and the stop moves to the first entry.
 /// After a win the coin waits until that 24-hour rise falls back under the pump line. After a loss the same pump may be
 /// shorted again <see cref="MaxLossReentries"/> more times, as soon as the setup is back. A stop in the first 15 minutes,
 /// before price has gone in favor, leaves the high open for one more short.
@@ -532,8 +533,10 @@ public static class UnexplainedPumpShort
     /// <summary>
     /// After a loss, the same pump may be shorted this many more times before the 24-hour rise cools.
     /// Shorting again after a win lost money, so a win still waits for the cool-down.
+    /// Over 2025 and 2026, one re-entry earned about the same as three with 39 fewer losing shorts (184 against 223).
+    /// None at all earned a third less.
     /// </summary>
-    public const int MaxLossReentries = 3;
+    public const int MaxLossReentries = 1;
 
     /// <summary>A stop this soon, with less than this much favorable movement, never started the drop.</summary>
     public const decimal WickFavorablePercent = 1m;
@@ -736,6 +739,64 @@ public static class UnexplainedPumpShort
         var target = stopPrice * (1m + (bufferPercent + TopUpCushionPercent) / 100m);
         var extra = (target - liquidationPrice) * quantity * (1m + Math.Clamp(maintenanceRate, 0m, 0.5m));
         return extra <= 0m ? 0m : Math.Ceiling(extra * 100m) / 100m;
+    }
+
+    /// <summary>
+    /// The short is far enough in profit to be sold once more. <paramref name="afterPercent"/> is measured from the first
+    /// entry; zero turns the add off.
+    /// </summary>
+    public static bool AddDue(decimal entry, decimal price, decimal afterPercent) =>
+        entry > 0m && price > 0m && afterPercent > 0m && price <= entry * (1m - afterPercent / 100m);
+
+    /// <summary>
+    /// Coins to sell in the add: <paramref name="share"/> of the first order's USDT size at the current price, rounded
+    /// down to the step. Zero when that is under the exchange minimum.
+    /// </summary>
+    public static decimal AddQuantity(
+        decimal entry,
+        decimal quantity,
+        decimal price,
+        decimal share,
+        decimal stepSize,
+        decimal minQuantity,
+        decimal minNotional)
+    {
+        if (entry <= 0m || quantity <= 0m || price <= 0m || share <= 0m)
+        {
+            return 0m;
+        }
+
+        var raw = entry * quantity * share / price;
+        var rounded = stepSize > 0m ? Math.Floor(raw / stepSize) * stepSize : raw;
+        return rounded <= 0m || rounded < minQuantity || rounded * price < minNotional ? 0m : rounded;
+    }
+
+    public static decimal AverageEntry(decimal entry, decimal quantity, decimal addPrice, decimal addQuantity)
+    {
+        var total = quantity + addQuantity;
+        return total <= 0m ? 0m : (entry * quantity + addPrice * addQuantity) / total;
+    }
+
+    /// <summary>
+    /// Isolated liquidation once <paramref name="addQuantity"/> more is sold at <paramref name="addPrice"/>. The add brings
+    /// its own margin, but its lower price pulls the whole short's liquidation down to about the first entry.
+    /// Zero when the current liquidation is not known.
+    /// </summary>
+    public static decimal LiquidationAfterAdd(
+        decimal liquidationPrice,
+        decimal quantity,
+        decimal addPrice,
+        decimal addQuantity,
+        decimal leverage,
+        decimal maintenanceRate)
+    {
+        if (liquidationPrice <= 0m || quantity <= 0m || addPrice <= 0m || addQuantity <= 0m || leverage < 1m)
+        {
+            return 0m;
+        }
+
+        var hold = 1m + Math.Clamp(maintenanceRate, 0m, 0.5m);
+        return (liquidationPrice * quantity * hold + addQuantity * addPrice * (1m + 1m / leverage)) / ((quantity + addQuantity) * hold);
     }
 
     /// <summary>

@@ -63,8 +63,8 @@ export function parseDesk(value: string | null | undefined): DeskId {
           <div><span>Closed</span><strong>{{ newsFigures()?.closed ?? '—' }}</strong></div>
           <div><span>Result</span><strong [class]="pnlClass(newsFigures()?.result?.value)" [title]="knownSumNote(newsFigures()?.result)">{{ knownSumText(newsFigures()?.result) }}</strong></div>
         </div>
-        <div class="desk-card-actions" (click)="$event.stopPropagation()">
-          <button type="button" class="btn sm" [class.danger]="news()?.running" [class.accent]="!news()?.running" [disabled]="busy().has('news') || !news()" (click)="toggleNews()">
+        <div class="desk-card-actions">
+          <button type="button" class="btn sm" [class.danger]="news()?.running" [class.accent]="!news()?.running" [disabled]="busy().has('news') || !news()" (click)="$event.stopPropagation(); toggleNews()">
             {{ news()?.running ? 'Stop' : 'Start' }}
           </button>
         </div>
@@ -86,8 +86,8 @@ export function parseDesk(value: string | null | undefined): DeskId {
           <div><span>Closed</span><strong>{{ pumpFigures()?.closed ?? '—' }}</strong></div>
           <div><span>Result</span><strong [class]="pnlClass(pumpFigures()?.result?.value)" [title]="knownSumNote(pumpFigures()?.result)">{{ knownSumText(pumpFigures()?.result) }}</strong></div>
         </div>
-        <div class="desk-card-actions" (click)="$event.stopPropagation()">
-          <button type="button" class="btn sm" [class.danger]="pump()?.enabled" [class.accent]="!pump()?.enabled" [disabled]="busy().has('pump') || !pump()" (click)="togglePump()">
+        <div class="desk-card-actions">
+          <button type="button" class="btn sm" [class.danger]="pump()?.enabled" [class.accent]="!pump()?.enabled" [disabled]="busy().has('pump') || !pump()" (click)="$event.stopPropagation(); togglePump()">
             {{ pump()?.enabled ? 'Stop' : 'Start' }}
           </button>
         </div>
@@ -109,8 +109,8 @@ export function parseDesk(value: string | null | undefined): DeskId {
           <div><span>Closed</span><strong>{{ fundingFigures()?.closed ?? '—' }}</strong></div>
           <div><span>Result</span><strong [class]="pnlClass(fundingFigures()?.result?.value)" [title]="knownSumNote(fundingFigures()?.result)">{{ knownSumText(fundingFigures()?.result) }}</strong></div>
         </div>
-        <div class="desk-card-actions" (click)="$event.stopPropagation()">
-          <button type="button" class="btn sm" [class.danger]="funding()?.enabled" [class.accent]="!funding()?.enabled" [disabled]="busy().has('funding') || !funding()" (click)="toggleFunding()">
+        <div class="desk-card-actions">
+          <button type="button" class="btn sm" [class.danger]="funding()?.enabled" [class.accent]="!funding()?.enabled" [disabled]="busy().has('funding') || !funding()" (click)="$event.stopPropagation(); toggleFunding()">
             {{ funding()?.enabled ? 'Stop' : 'Start' }}
           </button>
         </div>

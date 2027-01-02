@@ -239,13 +239,27 @@ export function modeBadge(mode: string): string {
   return 'badge-paper';
 }
 
-export function signalLabel(type: string): 'LONG' | 'SHORT' | 'FLAT' {
+export function signalLabel(type: string): 'LONG' | 'SHORT' | 'FLAT' | 'EXIT' {
   const key = type.toLowerCase();
+  if (key.includes('exit')) {
+    return 'EXIT';
+  }
   if (key.includes('buy') || key.includes('long') || key.includes('entry')) {
     return 'LONG';
   }
-  if (key.includes('sell') || key.includes('short') || key.includes('exit')) {
+  if (key.includes('sell') || key.includes('short')) {
     return 'SHORT';
   }
   return 'FLAT';
+}
+
+export function signalMark(type: string): 'BUY' | 'SELL' | 'EXIT' | 'FLAT' {
+  const label = signalLabel(type);
+  if (label === 'LONG') {
+    return 'BUY';
+  }
+  if (label === 'SHORT') {
+    return 'SELL';
+  }
+  return label;
 }

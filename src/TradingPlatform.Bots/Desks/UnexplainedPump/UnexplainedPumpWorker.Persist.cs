@@ -85,6 +85,22 @@ public sealed partial class UnexplainedPumpWorker
 
         /// <summary>Saved before the entry order goes out and cleared once Binance says what it did.</summary>
         public bool Pending { get; set; }
+
+        /// <summary>
+        /// Entry of the whole short after the add, as Binance reports it. Zero before the add. <see cref="Entry"/> stays the first
+        /// entry, which the drop, the trail and the stop are measured from. <see cref="Quantity"/> includes the add.
+        /// </summary>
+        public decimal AverageEntry { get; set; }
+        public decimal AddQuantity { get; set; }
+        public decimal AddPrice { get; set; }
+
+        /// <summary>Saved before the add goes out and cleared once Binance says what it did. The add is never sent twice.</summary>
+        public bool AddPending { get; set; }
+        public DateTimeOffset? AddSentAt { get; set; }
+        public DateTimeOffset? AddedAt { get; set; }
+
+        /// <summary>Binance refused the add or it never filled. This short stays at its first size.</summary>
+        public bool AddRefused { get; set; }
     }
 
 }

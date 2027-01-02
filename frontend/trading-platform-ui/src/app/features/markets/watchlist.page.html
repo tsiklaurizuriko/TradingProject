@@ -101,7 +101,7 @@
                 </td>
                 <td>
                   @if (row.signal) {
-                    <span class="badge" [class.badge-long]="row.signal === 'LONG'" [class.badge-short]="row.signal === 'SHORT'">{{ row.signal }}</span>
+                    <span class="badge" [class.badge-long]="row.signal === 'LONG'" [class.badge-short]="row.signal === 'SHORT'" [class.badge-exit]="row.signal === 'EXIT'">{{ row.signal }}</span>
                   } @else {
                     <span class="tiny muted">—</span>
                   }

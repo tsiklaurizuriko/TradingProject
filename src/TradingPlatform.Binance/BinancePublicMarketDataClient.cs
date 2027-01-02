@@ -20,7 +20,21 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
 
     private static readonly SemaphoreSlim UniverseLock = new(1, 1);
     private static IReadOnlyList<RankedUsdtSpotSymbol>? CachedUniverse;
-    private static DateTimeOffset CacheUntil;
+    private static DateTimeOffset CachedAt;
+    private static readonly TimeSpan UniverseAge = TimeSpan.FromMinutes(5);
+
+    /// <summary>Contract rules change rarely and the payload is large, so a fresh ticker read reuses them.</summary>
+    private static IReadOnlyList<DiscoveredFuturesContract>? CachedContracts;
+    private static DateTimeOffset ContractsAt;
+
+    /// <summary>Tests share these statics.</summary>
+    internal static void ClearUniverse()
+    {
+        CachedUniverse = null;
+        CachedAt = default;
+        CachedContracts = null;
+        ContractsAt = default;
+    }
     private static readonly object FundingGate = new();
     private static Dictionary<string, decimal>? FundingCache;
     private static DateTimeOffset FundingUntil;
@@ -654,10 +668,13 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         return prices;
     }
 
-    public async Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(CancellationToken cancellationToken = default) =>
+        GetUsdtUniverseAsync(UniverseAge, cancellationToken);
+
+    public async Task<IReadOnlyList<RankedUsdtSpotSymbol>> GetUsdtUniverseAsync(TimeSpan maxAge, CancellationToken cancellationToken = default)
     {
         var cached = CachedUniverse;
-        if (cached is { Count: > 0 } && DateTimeOffset.UtcNow < CacheUntil)
+        if (cached is { Count: > 0 } && DateTimeOffset.UtcNow - CachedAt < maxAge)
         {
             return cached;
         }
@@ -674,16 +691,17 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         try
         {
             cached = CachedUniverse;
-            if (cached is { Count: > 0 } && DateTimeOffset.UtcNow < CacheUntil)
+            if (cached is { Count: > 0 } && DateTimeOffset.UtcNow - CachedAt < maxAge)
             {
                 return cached;
             }
 
+            var readAt = DateTimeOffset.UtcNow;
             var universe = await FetchUsdtFuturesUniverseAsync(cancellationToken);
             if (universe.Count > 0)
             {
                 CachedUniverse = universe;
-                CacheUntil = DateTimeOffset.UtcNow.AddMinutes(5);
+                CachedAt = readAt;
                 return universe;
             }
 
@@ -692,6 +710,11 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         catch (OperationCanceledException)
         {
             return CachedUniverse ?? [];
+        }
+        catch (HttpRequestException ex) when (cached is { Count: > 0 } && DateTimeOffset.UtcNow - CachedAt < UniverseAge)
+        {
+            _logger.LogWarning(ex, "A fresh 24h ticker could not be read. The last one, under five minutes old, is used.");
+            return cached;
         }
         finally
         {
@@ -702,8 +725,19 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
     private async Task<IReadOnlyList<RankedUsdtSpotSymbol>> FetchUsdtFuturesUniverseAsync(CancellationToken cancellationToken)
     {
         var tickers = await GetJsonOrNullAsync("fapi/v1/ticker/24hr", cancellationToken);
-        var info = await GetJsonOrNullAsync("fapi/v1/exchangeInfo", cancellationToken);
-        if (tickers is null || info is null)
+        var contracts = CachedContracts;
+        if (tickers is not null && (contracts is not { Count: > 0 } || DateTimeOffset.UtcNow - ContractsAt >= UniverseAge))
+        {
+            var info = await GetJsonOrNullAsync("fapi/v1/exchangeInfo", cancellationToken);
+            contracts = info is null ? null : UsdtPerpetualContractRules.MapExchangeInfo(info.Value);
+            if (contracts is { Count: > 0 })
+            {
+                CachedContracts = contracts;
+                ContractsAt = DateTimeOffset.UtcNow;
+            }
+        }
+
+        if (tickers is null || contracts is null)
         {
             if (cancellationToken.IsCancellationRequested)
             {
@@ -747,13 +781,8 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
         }
 
         var universe = new List<RankedUsdtSpotSymbol>();
-        foreach (var symbol in info.Value.GetProperty("symbols").EnumerateArray())
+        foreach (var contract in contracts)
         {
-            if (!UsdtPerpetualContractRules.TryMap(symbol, out var contract, out _) || contract is null)
-            {
-                continue;
-            }
-
             var name = contract.Symbol;
             universe.Add(new RankedUsdtSpotSymbol(
                 name,
@@ -779,7 +808,7 @@ public sealed class BinancePublicMarketDataClient : IPublicMarketDataClient
             return volume != 0 ? volume : string.Compare(a.Symbol, b.Symbol, StringComparison.Ordinal);
         });
 
-        _logger.LogInformation("USD-M USDT perpetual universe loaded: {Count} contracts", universe.Count);
+        _logger.LogDebug("USD-M USDT perpetual universe loaded: {Count} contracts", universe.Count);
         return universe;
     }
 

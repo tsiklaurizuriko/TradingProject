@@ -1,13 +1,11 @@
 import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
 import { Router, RouterLink } from '@angular/router';
 import { TradingService } from '../../core/trading/trading.service';
-import { BotDto, FundingTakeDesk, NewsDeskDto, NewsOrderItem, UnexplainedPumpDesk, botBookResult, fundingDeskFigures, hasBotId, isExternalPosition, knownSumNote, knownSumText, money, newsDeskFigures, pct, pnlClass, price, pumpDeskFigures, signedMoney } from '../../core/trading/trading.models';
+import { BotDto, FundingTakeDesk, NewsDeskDto, NewsOrderItem, UnexplainedPumpDesk, botBookResult, fundingDeskFigures, hasBotId, isExternalPosition, knownSumNote, knownSumText, money, newsDeskFigures, pct, pnlClass, pumpDeskFigures, signedMoney } from '../../core/trading/trading.models';
 import { ToastService } from '../../core/ui/toast.service';
 import { UiStateService } from '../../core/ui/ui-state.service';
-import { TradingChartComponent } from '../../shared/chart/trading-chart';
 import { AllocationChartComponent, PnlChartComponent, RiskOverviewComponent } from '../../shared/charts/overview-charts';
 import { startDeskPoll } from '../../shared/desk/desk-poll';
-import { MarketWatchlistComponent } from '../../shared/market/market-watchlist';
 import { LedgerBookComponent } from '../../shared/tables/ledger-book';
 import { MetricCardComponent, ConfirmModalComponent } from '../../shared/ui/ui-kit';
 
@@ -15,8 +13,6 @@ import { MetricCardComponent, ConfirmModalComponent } from '../../shared/ui/ui-k
   selector: 'app-dashboard-page',
   imports: [
     MetricCardComponent,
-    TradingChartComponent,
-    MarketWatchlistComponent,
     LedgerBookComponent,
     PnlChartComponent,
     AllocationChartComponent,
@@ -34,10 +30,8 @@ export class DashboardPage {
   private readonly router = inject(Router);
   readonly money = money;
   readonly pct = pct;
-  readonly price = price;
   readonly signedMoney = signedMoney;
   readonly pnlClass = pnlClass;
-  readonly timeframes = ['1m', '5m', '15m', '1h', '4h', '1d'];
   readonly Math = Math;
   readonly busy = signal<false | 'starting' | 'stopping'>(false);
   readonly confirmStartAll = signal(false);
@@ -63,29 +57,6 @@ export class DashboardPage {
     }
     return `$${money(value)}`;
   }
-
-  displayName(): string {
-    const quote = this.selectedQuote();
-    return quote && 'displayName' in quote ? quote.displayName : this.ui.selectedSymbol();
-  }
-
-  change24h(): number | null {
-    const quote = this.selectedQuote();
-    if (quote && 'changePercent24h' in quote && typeof quote.changePercent24h === 'number') {
-      return quote.changePercent24h;
-    }
-    return null;
-  }
-
-  readonly selectedQuote = computed(() => {
-    const symbol = this.ui.selectedSymbol();
-    return (
-      this.trading.markets().find((item) => item.symbol === symbol) ??
-      this.trading.tickers().find((item) => item.symbol === symbol) ??
-      this.trading.overview()?.ticker ??
-      null
-    );
-  });
 
   readonly usedMargin = computed(() => {
     const equity = this.equity();
@@ -204,7 +175,6 @@ export class DashboardPage {
   });
 
   constructor() {
-    void this.loadChart();
     startDeskPoll(inject(DestroyRef), () => this.loadDesks(), this.trading.desksChanged);
   }
 
@@ -254,20 +224,6 @@ export class DashboardPage {
     if (funding.status === 'fulfilled') {
       this.fundingDesk.set(funding.value);
     }
-  }
-
-  async loadChart(): Promise<void> {
-    await this.trading.loadKlines(this.ui.selectedSymbol(), this.ui.timeframe());
-  }
-
-  async selectSymbol(symbol: string): Promise<void> {
-    this.ui.setSymbol(symbol);
-    await this.loadChart();
-  }
-
-  async setTimeframe(tf: string): Promise<void> {
-    this.ui.setTimeframe(tf);
-    await this.loadChart();
   }
 
   readonly startAllTitle = computed(() => 'Start All Bots');
